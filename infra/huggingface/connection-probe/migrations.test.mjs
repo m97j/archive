@@ -31,7 +31,7 @@ test(
       const { rows: tables } = await db.query(`SELECT c.relname, c.relrowsecurity
       FROM pg_class c JOIN pg_namespace n ON c.relnamespace = n.oid
       WHERE n.nspname = 'public' AND c.relkind = 'r'`);
-      assert.equal(tables.length, 30);
+      assert.equal(tables.length, 39); // 35 application tables + 4 legacy fixtures.
       assert.ok(tables.every((table) => table.relrowsecurity === true));
       assert.equal(
         (await db.query('SELECT count(*)::integer AS count FROM public."Post"')).rows[0].count,

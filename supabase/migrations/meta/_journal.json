@@ -64,6 +64,34 @@
       "when": 1791888849803,
       "tag": "0008_publication_embeddings",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795760895383,
+      "tag": "0009_interactive_revisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795768357802,
+      "tag": "0010_interactive_files_and_standalone",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795775435135,
+      "tag": "0011_agent_draft_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795779532344,
+      "tag": "0012_site_configuration",
+      "breakpoints": true
     }
   ]
 }
