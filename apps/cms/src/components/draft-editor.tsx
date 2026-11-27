@@ -14,10 +14,20 @@ import { useFormStatus } from "react-dom";
 
 import { createDraftAction, type DraftActionState } from "@/app/[locale]/admin/actions";
 import { cmsCopy } from "@/lib/copy";
+import { interactiveCopy } from "@/lib/interactive-copy";
+import type { DocumentPreview } from "@/lib/interactive-preview";
 import { MarkdownEditor } from "./markdown-editor";
 import { DocumentEnhancer } from "./document-enhancer";
 
 const initialState: DraftActionState = { status: "idle" };
+
+interface InteractiveChoice {
+  id: string;
+  key: string;
+  revision: number;
+  title: string;
+  presets: string[];
+}
 
 function SubmitButton({ locale }: { locale: Locale }) {
   const { pending } = useFormStatus();
@@ -32,10 +42,12 @@ export function DraftEditor({
   locale,
   content,
   draft,
+  interactives = [],
 }: {
   locale: Locale;
   content?: AdminContentSummary;
   draft?: AdminDraft;
+  interactives?: InteractiveChoice[];
 }) {
   const [state, action] = useActionState(createDraftAction, initialState);
   const activeContentId = content?.id ?? state.contentId;
@@ -43,10 +55,29 @@ export function DraftEditor({
   const markdown = useRef<HTMLTextAreaElement>(null);
   const media = useRef<HTMLInputElement>(null);
   const [uploadStatus, setUploadStatus] = useState<string>();
-  const [previewHtml, setPreviewHtml] = useState<string>();
+  const [compiledPreview, setCompiledPreview] = useState<DocumentPreview>();
   const [previewVersion, setPreviewVersion] = useState(0);
   const [previewStatus, setPreviewStatus] = useState<string>();
+  const [interactiveId, setInteractiveId] = useState("");
+  const [preset, setPreset] = useState("");
+  const interactive = interactives.find((item) => item.id === interactiveId);
   const copy = cmsCopy(locale);
+  const labCopy = interactiveCopy(locale);
+  const insertMarkdown = (insertion: string) => {
+    const field = markdown.current;
+    if (!field) return;
+    field.setRangeText(insertion, field.selectionStart, field.selectionEnd, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.focus();
+  };
+  const insertInteractive = () => {
+    if (!interactive) return;
+    const presetAttribute =
+      preset && interactive.presets.includes(preset) ? ` preset="${preset}"` : "";
+    insertMarkdown(
+      `\n\n::interactive{id="${interactive.key}" revision="${interactive.revision}"${presetAttribute}}\n\n`,
+    );
+  };
   const preview = async () => {
     setPreviewStatus(locale === "ko" ? "미리보기 준비 중…" : "Preparing preview…");
     try {
@@ -56,8 +87,7 @@ export function DraftEditor({
         body: JSON.stringify({ source: markdown.current?.value ?? "", locale }),
       });
       if (!response.ok) throw new Error("preview");
-      const result = (await response.json()) as { html: string };
-      setPreviewHtml(result.html);
+      setCompiledPreview((await response.json()) as DocumentPreview);
       setPreviewVersion((version) => version + 1);
       setPreviewStatus(
         locale === "ko"
@@ -90,14 +120,7 @@ export function DraftEditor({
       });
       if (!uploadResponse.ok) throw new Error("upload");
 
-      const field = markdown.current;
-      if (field) {
-        const insertion = `\n![${file.name.replace(/\.[^.]+$/, "")}](${ticket.publicUrl})\n`;
-        const start = field.selectionStart;
-        field.setRangeText(insertion, start, field.selectionEnd, "end");
-        field.dispatchEvent(new Event("input", { bubbles: true }));
-        field.focus();
-      }
+      insertMarkdown(`\n![${file.name.replace(/\.[^.]+$/, "")}](${ticket.publicUrl})\n`);
       if (media.current) media.current.value = "";
       setUploadStatus("Uploaded and inserted into Markdown.");
     } catch {
@@ -204,6 +227,43 @@ export function DraftEditor({
           </button>
           <small aria-live="polite">{uploadStatus}</small>
         </span>
+        {interactives.length > 0 ? (
+          <div className="interactive-insert">
+            <label>
+              <span>{labCopy.embedRevision}</span>
+              <select
+                value={interactiveId}
+                onChange={(event) => {
+                  setInteractiveId(event.target.value);
+                  setPreset("");
+                }}
+              >
+                <option value="">{labCopy.choose}</option>
+                {interactives.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title} · {labCopy.revision} {item.revision}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>{labCopy.embedPreset}</span>
+              <select
+                value={preset}
+                disabled={!interactive}
+                onChange={(event) => setPreset(event.target.value)}
+              >
+                <option value="">{labCopy.defaultPreset}</option>
+                {interactive?.presets.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <button type="button" disabled={!interactive} onClick={insertInteractive}>
+              {labCopy.insert}
+            </button>
+          </div>
+        ) : null}
         <MarkdownEditor
           locale={locale}
           textareaRef={markdown}
@@ -236,7 +296,7 @@ export function DraftEditor({
           </div>
         </dl>
       ) : null}
-      {previewHtml !== undefined || previewStatus ? (
+      {compiledPreview !== undefined || previewStatus ? (
         <section aria-label={copy.preview}>
           <div className="preview-heading">
             <h2>{copy.preview}</h2>
@@ -244,14 +304,18 @@ export function DraftEditor({
               {previewStatus}
             </p>
           </div>
-          {previewHtml !== undefined ? (
+          {compiledPreview !== undefined ? (
             <>
               <div
                 className="preview-pane prose"
                 data-compiled-document
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
+                dangerouslySetInnerHTML={{ __html: compiledPreview.html }}
               />
-              <DocumentEnhancer key={previewVersion} locale={locale} />
+              <DocumentEnhancer
+                key={previewVersion}
+                locale={locale}
+                interactives={compiledPreview.interactives}
+              />
             </>
           ) : null}
         </section>

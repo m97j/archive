@@ -1,5 +1,7 @@
 import type {
   Locale,
+  InteractiveArtifact,
+  InteractivePublicQuery,
   PublicContentPage,
   PublicContentQuery,
   PublicNavigation,
@@ -7,8 +9,11 @@ import type {
   PublicResolution,
   HybridSearchInput,
   HybridSearchResult,
+  PublicSiteConfiguration,
 } from "@archive/contracts";
+import { defaultSiteConfiguration } from "@archive/contracts";
 import { env } from "node:process";
+import { cache } from "react";
 import { publicCacheTag } from "./public-cache";
 
 export class ArchiveApiError extends Error {
@@ -42,10 +47,10 @@ function serverHeaders(): Headers {
 
 async function getJson<T>(
   path: string,
-  options: { revalidate?: number | false; locale?: Locale } = {},
+  options: { revalidate?: number | false; locale?: Locale; timeout?: number } = {},
 ): Promise<T> {
   const response = await fetch(`${baseUrl()}${path}`, {
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(options.timeout ?? 12_000),
     headers: serverHeaders(),
     ...(options.revalidate === false
       ? { cache: "no-store" }
@@ -60,6 +65,48 @@ async function getJson<T>(
     throw new ArchiveApiError(response.status, `Archive API request failed (${response.status})`);
   }
   return (await response.json()) as T;
+}
+
+export const getPublishedSiteConfiguration = cache(
+  async (locale: Locale): Promise<PublicSiteConfiguration> => {
+    try {
+      return await getJson<PublicSiteConfiguration>(
+        `/v1/public/site-config/${encodeURIComponent(locale)}`,
+        { locale, timeout: 3_000, revalidate: 3_600 },
+      );
+    } catch {
+      // Deployments with the previous API and temporary upstream outages still serve the built-in home.
+      return { config: defaultSiteConfiguration(locale), contentPaths: {}, revisionId: null };
+    }
+  },
+);
+
+export function getPublicInteractive(input: InteractivePublicQuery): Promise<InteractiveArtifact> {
+  const { locale, path, key, revision, preset } = input;
+  const query = new URLSearchParams({
+    locale,
+    path,
+    key,
+    revision: String(revision),
+    ...(preset ? { preset } : {}),
+  });
+  return getJson<InteractiveArtifact>("/v1/public/interactive?" + query.toString(), {
+    revalidate: false,
+  });
+}
+
+export async function getStandaloneInteractive(
+  key: string,
+): Promise<InteractiveArtifact | undefined> {
+  try {
+    const query = new URLSearchParams({ key });
+    return await getJson<InteractiveArtifact>("/v1/public/interactive/standalone?" + query, {
+      revalidate: false,
+    });
+  } catch (error) {
+    if (error instanceof ArchiveApiError && error.status === 404) return undefined;
+    throw error;
+  }
 }
 
 export async function resolvePublicDocument(

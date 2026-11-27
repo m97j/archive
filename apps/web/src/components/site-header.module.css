@@ -54,6 +54,30 @@
   padding: 0;
 }
 
+.navigationItem {
+  display: contents;
+}
+
+.groupStart {
+  display: flex;
+  align-items: center;
+}
+
+.groupLabel {
+  flex: none;
+  margin-inline: 0.5rem 0.15rem;
+  color: var(--quiet);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.header.extendedHeader .desktopNavigation {
+  max-width: clamp(18rem, calc(100vw - 28rem), 48rem);
+  overflow: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+
 .header .desktopNavigation a,
 .header .mobileNavigation a {
   display: inline-flex;
@@ -180,6 +204,17 @@
     border-radius: 24px;
     background: var(--canvas);
     box-shadow: 0 12px 35px rgb(30 21 20 / 0.1);
+  }
+
+  .mobileNavigation .groupStart {
+    display: contents;
+  }
+
+  .mobileNavigation .groupLabel {
+    grid-column: 1 / -1;
+    margin-inline: 0.45rem;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .header .mobileNavigation a {

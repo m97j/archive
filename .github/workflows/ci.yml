@@ -51,6 +51,9 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Verify the agent draft CLI and MCP tools
+        run: pnpm run test:agent-drafts
+
       - name: Verify credential and backup tools
         run: node --test packages/db/scripts/*.node-test.mjs apps/cms/scripts/*.node-test.mjs apps/web/scripts/*.node-test.mjs infra/huggingface/*.node-test.mjs
 

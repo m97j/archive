@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { useTheme } from "next-themes";
-import type { Locale } from "@archive/contracts";
+import { createInteractiveSrcDoc, type InteractiveArtifact, type Locale } from "@archive/contracts";
 
 const diagramSources = new WeakMap<HTMLElement, string>();
 
@@ -40,7 +40,75 @@ function enhanceHuggingFace(block: HTMLElement): void {
   block.dataset.enhanced = "true";
 }
 
-export function DocumentEnhancer({ locale = "en" }: { locale?: Locale }) {
+async function enhanceInteractive(
+  block: HTMLElement,
+  locale: Locale,
+  path: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const {
+    interactiveKey: key,
+    interactiveRevision: revision,
+    interactivePreset: preset,
+  } = block.dataset;
+  if (!key || !revision) return;
+  try {
+    const query = new URLSearchParams({
+      locale,
+      path,
+      key,
+      revision,
+      ...(preset ? { preset } : {}),
+    });
+    const response = await fetch("/api/interactive?" + query.toString(), {
+      credentials: "omit",
+      signal,
+    });
+    if (!response.ok) throw new Error("Interactive unavailable");
+    const result = (await response.json()) as InteractiveArtifact;
+    if (signal.aborted) return;
+    const iframe = document.createElement("iframe");
+    iframe.title = result.title;
+    iframe.loading = "lazy";
+    iframe.referrerPolicy = "no-referrer";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.srcdoc = createInteractiveSrcDoc(result);
+    block.replaceChildren(iframe);
+    if (result.standalone) {
+      const link = document.createElement("a");
+      link.className = "interactive-standalone-link";
+      link.href = "/" + locale + "/labs/" + key;
+      link.textContent = locale === "ko" ? "독립 페이지 열기" : "Open standalone page";
+      block.append(link);
+    }
+  } catch {
+    if (signal.aborted) return;
+    block.textContent =
+      locale === "ko" ? "실험을 불러올 수 없습니다." : "Interactive content is unavailable.";
+    block.setAttribute("role", "status");
+    block.classList.add("render-block-error");
+  }
+}
+
+export function DocumentEnhancer({
+  locale = "en",
+  documentPath,
+}: {
+  locale?: Locale;
+  documentPath?: string;
+}) {
+  useEffect(() => {
+    if (!documentPath) return;
+    const blocks = document.querySelectorAll<HTMLElement>(
+      '[data-compiled-document] [data-render-block="interactive"]',
+    );
+    const controller = new AbortController();
+    for (const block of blocks) {
+      void enhanceInteractive(block, locale, documentPath, controller.signal);
+    }
+    return () => controller.abort();
+  }, [locale, documentPath]);
+
   const { resolvedTheme } = useTheme();
   useEffect(() => {
     const root = document.querySelector<HTMLElement>("[data-compiled-document]");

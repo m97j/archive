@@ -79,6 +79,16 @@ describe("locale-scoped public cache invalidation", () => {
     expect(cache.revalidatePath.mock.calls).toEqual([["/en"], ["/en/archive"], ["/en/record"]]);
   });
 
+  it("expires the locale layout and all pages that share its header after site publication", async () => {
+    const response = await POST(
+      requestFor({ type: "SITE_CONFIG_PUBLISHED", payload: { locale: "ko", path: "/en" } }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(cache.revalidateTag.mock.calls).toEqual([["archive:public:ko", { expire: 0 }]]);
+    expect(cache.revalidatePath.mock.calls).toEqual([["/ko", "layout"]]);
+  });
+
   it.each([null, "sha256=not-a-digest", `sha256=${"0".repeat(64)}`])(
     "does not invalidate caches for a missing or invalid signature (%s)",
     async (signature) => {

@@ -70,6 +70,33 @@ describe("compileDocument", () => {
     expect(result.searchText).toContain("Hello");
   }, 45_000);
 
+  it("compiles a pinned interactive reference without putting executable content in Markdown HTML", async () => {
+    const result = await compileDocument(
+      '::interactive{id="delta-rule-lab" revision="2" preset="repeated-writes"}',
+    );
+    expect(result.blocks).toContainEqual({
+      type: "interactive",
+      key: "delta-rule-lab",
+      revision: 2,
+      preset: "repeated-writes",
+    });
+    expect(result.html).toContain('data-render-block="interactive"');
+    expect(result.html).toContain('data-interactive-key="delta-rule-lab"');
+    expect(result.html).toContain('data-interactive-revision="2"');
+    expect(result.html).toContain('data-interactive-preset="repeated-writes"');
+    expect(result.html).not.toContain("<iframe");
+    expect(result.html).not.toContain("<script");
+  });
+
+  it.each(["0", "1.5", "1e2", "2147483648"])(
+    "rejects invalid interactive revision %s",
+    async (revision) => {
+      await expect(
+        compileDocument('::interactive{id="delta-lab" revision="' + revision + '"}'),
+      ).rejects.toBeInstanceOf(ContentCompilationError);
+    },
+  );
+
   it("rejects unsupported directives", async () => {
     await expect(compileDocument('::iframe{src="https://example.com"}')).rejects.toBeInstanceOf(
       ContentCompilationError,

@@ -18,6 +18,9 @@ RUN pnpm install --filter @archive/api... --filter @archive/worker... --filter @
 COPY apps/api ./apps/api
 COPY apps/worker ./apps/worker
 COPY apps/cms ./apps/cms
+# The private site preview imports public renderers and styles with CMS dependencies.
+COPY apps/web/src ./apps/web/src
+RUN ln -s ../cms/node_modules apps/web/node_modules
 COPY packages/contracts ./packages/contracts
 COPY packages/content-engine ./packages/content-engine
 COPY packages/db ./packages/db

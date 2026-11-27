@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Delta Rule Lab</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 30rem;
+        padding: 0.5rem 1rem;
+        margin-inline: auto;
+      }
+      label {
+        display: grid;
+        gap: 0.25rem;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-block: 1rem;
+      }
+      button {
+        font: inherit;
+        min-height: 44px;
+        padding-inline: 1rem;
+      }
+      output {
+        font:
+          600 1.2rem ui-monospace,
+          monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Delta Rule Lab</h1>
+      <p>
+        Repeatedly write the target value 1 at the same key. Each step keeps (1 − erase) of the
+        current value and adds the write strength.
+      </p>
+      <label for="erase"
+        >Erase strength
+        <input id="erase" type="number" min="0" max="1" step="0.01" />
+      </label>
+      <div class="controls">
+        <button id="next" type="button">Next step</button>
+        <button id="reset" type="button">Reset</button>
+      </div>
+      <p>
+        Step <output id="step">0</output> · State
+        <output id="state" aria-live="polite">0.00</output>
+      </p>
+    </main>
+    <script>
+      const preset = JSON.parse(
+        document.getElementById("archive-interactive-preset")?.textContent ?? "{}",
+      );
+      const erase = document.getElementById("erase");
+      const stepResult = document.getElementById("step");
+      const stateResult = document.getElementById("state");
+      const write = typeof preset.write === "number" ? preset.write : 1;
+      erase.value = typeof preset.erase === "number" ? preset.erase : 0.5;
+      let state = 0;
+      let step = 0;
+
+      function render() {
+        stepResult.value = String(step);
+        stateResult.value = state.toFixed(2);
+      }
+
+      document.getElementById("next").addEventListener("click", () => {
+        const strength = Math.max(0, Math.min(1, erase.valueAsNumber || 0));
+        state = (1 - strength) * state + write;
+        step += 1;
+        render();
+      });
+
+      document.getElementById("reset").addEventListener("click", () => {
+        state = 0;
+        step = 0;
+        render();
+      });
+    </script>
+  </body>
+</html>

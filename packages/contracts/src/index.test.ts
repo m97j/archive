@@ -9,6 +9,8 @@ import {
   CreateTaxonomyNodeInputSchema,
   EPISTEMIC_STATUSES,
   LOCALES,
+  InteractiveDraftInputSchema,
+  InteractivePublishInputSchema,
   isReservedPublicationPath,
   PublishRevisionInputSchema,
   PublicContentQuerySchema,
@@ -26,6 +28,30 @@ describe("archive contracts", () => {
     expect(LOCALES).toEqual(["en", "ko", "ja", "zh", "es", "fr", "de"]);
     expect(EPISTEMIC_STATUSES).toContain("REGULATIVE_IDEA");
     expect(EPISTEMIC_STATUSES).toContain("SUPERSEDED");
+  });
+
+  it("accepts a small interactive bundle and rejects host and network paths", () => {
+    const base = { key: "lab", title: "Lab", html: "<html></html>", presets: {} };
+    expect(Value.Check(InteractiveDraftInputSchema, base)).toBe(true);
+    expect(
+      Value.Check(InteractiveDraftInputSchema, {
+        ...base,
+        files: { "math.js": "export const n = 1", "style.css": "body { color: black; }" },
+      }),
+    ).toBe(true);
+    for (const name of [
+      "../math.js",
+      "/main.js",
+      "external/math.js",
+      "https://host/a.js",
+      ".env",
+    ]) {
+      expect(Value.Check(InteractiveDraftInputSchema, { ...base, files: { [name]: "x" } })).toBe(
+        false,
+      );
+    }
+    expect(Value.Check(InteractivePublishInputSchema, { standalone: true })).toBe(true);
+    expect(Value.Check(InteractivePublishInputSchema, { standalone: "false" })).toBe(false);
   });
 
   it("validates safe typed blocks", () => {

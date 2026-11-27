@@ -1,10 +1,10 @@
 import type { Locale } from "@archive/contracts";
 import Image from "next/image";
-import Link from "next/link";
+import { SiteLink } from "./site-link";
 
 import styles from "./ambient-field.module.css";
 
-export function AmbientField({ locale }: { locale: Locale }) {
+export function AmbientField({ locale, preview = false }: { locale: Locale; preview?: boolean }) {
   const korean = locale === "ko";
   const destinations = [
     {
@@ -65,7 +65,8 @@ export function AmbientField({ locale }: { locale: Locale }) {
         aria-label={korean ? "아카이브 둘러보기" : "Explore the archive"}
       >
         {destinations.map((destination) => (
-          <Link
+          <SiteLink
+            preview={preview}
             key={destination.href}
             href={destination.href}
             className={`${styles.destination} ${destination.position}`}
@@ -78,7 +79,7 @@ export function AmbientField({ locale }: { locale: Locale }) {
             <span className={styles.arrow} aria-hidden="true">
               ↗
             </span>
-          </Link>
+          </SiteLink>
         ))}
       </nav>
     </div>

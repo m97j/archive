@@ -1,5 +1,15 @@
 import {
   AnalyticsConnectionSchema,
+  InteractiveArtifactSchema,
+  InteractiveDraftInputSchema,
+  InteractiveKeySchema,
+  InteractivePublishInputSchema,
+  InteractivePublicQuerySchema,
+  InteractiveRevisionSchema,
+  interactiveSourceByteLimit,
+  type InteractiveDraftInput,
+  type InteractivePublishInput,
+  type InteractivePublicQuery,
   AnalyticsReportSchema,
   AdminContentPageSchema,
   AdminContentQuerySchema,
@@ -93,16 +103,27 @@ import {
   type WorkflowTransition,
 } from "@archive/contracts";
 import {
+  AgentDraftInvariantError,
   ArchiveInvariantError,
+  InteractiveInvariantError,
   PublicationInvariantError,
+  SiteConfigurationError,
   WorkflowInvariantError,
 } from "@archive/db";
 import { Type } from "@sinclair/typebox";
+import { TypeCompiler } from "@sinclair/typebox/compiler";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { ProviderError } from "@archive/content-engine";
 import { registerTelemetryRoutes } from "./services/telemetry.js";
+import type { InteractiveService } from "./services/interactive.js";
+import { registerAgentDraftRoutes, type AgentDraftService } from "./services/agent-drafts.js";
+
+import {
+  registerSiteConfigurationRoutes,
+  type SiteConfigurationService,
+} from "./services/site-configuration.js";
 
 export interface AuthenticatedActor {
   id: string;
@@ -116,6 +137,10 @@ import type { AnalyticsProvider } from "./services/google-analytics.js";
 
 export interface BuildAppOptions {
   analytics?: AnalyticsProvider;
+  agentDrafts?: AgentDraftService;
+  siteConfiguration?: SiteConfigurationService;
+  authenticateDraftWriter?: BuildAppOptions["authenticate"];
+  interactive?: InteractiveService;
   publisher: PublicationPublisher;
   workflow?: {
     createContent(input: CreateContentInput, actor: AuthenticatedActor): Promise<ContentIdentity>;
@@ -255,8 +280,126 @@ export function buildApp(options: BuildAppOptions) {
   return app;
 }
 
+function registerInteractiveRoutes(
+  app: FastifyInstance,
+  interactive: InteractiveService,
+  authenticate: BuildAppOptions["authenticate"],
+): void {
+  const params = Type.Pick(InteractiveRevisionSchema, ["key", "revision"]);
+  const draftValidator = TypeCompiler.Compile(InteractiveDraftInputSchema);
+  const publishValidator = TypeCompiler.Compile(InteractivePublishInputSchema);
+  const itemPath = "/v1/admin/interactives/:key/revisions/:revision";
+  app.post<{ Body: InteractiveDraftInput }>(
+    "/v1/admin/interactives",
+    {
+      schema: { body: InteractiveDraftInputSchema, response: { 201: InteractiveRevisionSchema } },
+      // Presets can contain booleans and numbers as well as strings. Preserve their JSON types.
+      validatorCompiler: () => (value) =>
+        draftValidator.Check(value) ? { value } : { error: new Error("Invalid interactive draft") },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      const actor = await authenticate(request);
+      const sourceParts = [request.body.html, ...Object.values(request.body.files ?? {})];
+      const sourceBytes = sourceParts.reduce(
+        (size, part) => size + Buffer.byteLength(part, "utf8"),
+        0,
+      );
+      if (sourceBytes > interactiveSourceByteLimit) {
+        return reply.code(413).send({ error: "INTERACTIVE_SOURCE_TOO_LARGE" });
+      }
+      return reply.code(201).send(await interactive.create(request.body, actor.id));
+    },
+  );
+  app.get(
+    "/v1/admin/interactives",
+    {
+      schema: {
+        response: {
+          200: Type.Object({
+            items: Type.Array(
+              Type.Omit(InteractiveRevisionSchema, ["html", "files", "preparedHtml"]),
+            ),
+          }),
+        },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      await authenticate(request);
+      return interactive.list();
+    },
+  );
+  app.get<{ Params: { key: string; revision: number } }>(
+    itemPath,
+    { schema: { params, response: { 200: InteractiveRevisionSchema } } },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      await authenticate(request);
+      const result = await interactive.get(request.params.key, request.params.revision);
+      return result ?? reply.code(404).send({ error: "NOT_FOUND" });
+    },
+  );
+  app.post<{
+    Params: { key: string; revision: number };
+    Body: InteractivePublishInput | undefined;
+  }>(
+    itemPath + "/publish",
+    { schema: { params, response: { 200: InteractiveRevisionSchema } } },
+    async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      const actor = await authenticate(request);
+      if (request.body !== undefined && !publishValidator.Check(request.body)) {
+        return reply.code(400).send({ error: "INVALID_INTERACTIVE_PUBLICATION" });
+      }
+      const result = await interactive.publish(
+        request.params.key,
+        request.params.revision,
+        actor.id,
+        request.body?.standalone,
+      );
+      return result ?? reply.code(404).send({ error: "NOT_FOUND" });
+    },
+  );
+  app.get<{ Querystring: { key: string } }>(
+    "/v1/public/interactive/standalone",
+    {
+      schema: {
+        querystring: Type.Object({ key: InteractiveKeySchema }, { additionalProperties: false }),
+        response: { 200: InteractiveArtifactSchema },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const result = await interactive.resolveStandalone(request.query.key);
+      return result ?? reply.code(404).send({ error: "NOT_FOUND" });
+    },
+  );
+  app.get<{ Querystring: InteractivePublicQuery }>(
+    "/v1/public/interactive",
+    {
+      schema: {
+        querystring: InteractivePublicQuerySchema,
+        response: { 200: InteractiveArtifactSchema },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const result = await interactive.resolve(request.query);
+      return result ?? reply.code(404).send({ error: "NOT_FOUND" });
+    },
+  );
+}
+
 function registerRoutes(app: FastifyInstance, options: BuildAppOptions): void {
   registerTelemetryRoutes(app);
+  if (options.siteConfiguration)
+    registerSiteConfigurationRoutes(app, options.siteConfiguration, options.authenticate);
+  if (options.agentDrafts && options.authenticateDraftWriter) {
+    registerAgentDraftRoutes(app, options.agentDrafts, options.authenticateDraftWriter);
+  }
+  if (options.interactive)
+    registerInteractiveRoutes(app, options.interactive, options.authenticate);
   app.get(
     "/v1/admin/analytics",
     { schema: { response: { 200: AnalyticsConnectionSchema } } },
@@ -708,13 +851,26 @@ function registerRoutes(app: FastifyInstance, options: BuildAppOptions): void {
     if (error instanceof AuthorizationError) {
       return reply.code(403).send({ error: "FORBIDDEN", message: error.message });
     }
+    if (error instanceof SiteConfigurationError) {
+      const status =
+        error.code === "SITE_CONFIG_STALE"
+          ? 409
+          : error.code === "SITE_CONFIG_REVISION_NOT_FOUND"
+            ? 404
+            : 422;
+      return reply.code(status).send({ error: error.code, message: error.message });
+    }
     if (error instanceof PublicationInvariantError) {
       return reply.code(409).send({ error: error.code, message: error.message });
     }
     if (error instanceof WorkflowInvariantError) {
       return reply.code(409).send({ error: error.code, message: error.message });
     }
-    if (error instanceof ArchiveInvariantError) {
+    if (
+      error instanceof ArchiveInvariantError ||
+      error instanceof InteractiveInvariantError ||
+      error instanceof AgentDraftInvariantError
+    ) {
       return reply.code(409).send({ error: error.code, message: error.message });
     }
     const invalidRequestMessage = validationMessage(error);

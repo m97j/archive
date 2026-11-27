@@ -1,13 +1,19 @@
 import type { Metadata } from "next";
-import { isReservedPublicationPath, type Locale, type PublicDocument } from "@archive/contracts";
+import {
+  createInteractiveSrcDoc,
+  interactiveKeyPattern,
+  isReservedPublicationPath,
+  type Locale,
+  type PublicDocument,
+} from "@archive/contracts";
 import Link from "next/link";
 import { notFound, permanentRedirect, redirect } from "next/navigation";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 
 import { DocumentEnhancer } from "@/components/document-enhancer";
 import { DocumentRecommendations } from "@/components/document-recommendations";
 import { DocumentToc } from "@/components/document-toc";
-import { resolvePublicDocument } from "@/lib/archive-api.server";
+import { getStandaloneInteractive, resolvePublicDocument } from "@/lib/archive-api.server";
 import { getDocumentRecommendations } from "@/lib/document-recommendations.server";
 import { requireLocale } from "@/lib/routing";
 import { contentKindLabel, siteCopy } from "@/lib/site-copy";
@@ -24,23 +30,60 @@ async function Recommendations({ document, locale }: { document: PublicDocument;
   );
 }
 
+const interactiveKey = new RegExp(interactiveKeyPattern);
+const loadStandalone = cache(getStandaloneInteractive);
+
 async function load(params: PageParams) {
   const values = await params;
   const locale = requireLocale(values.locale);
-  const path = `/${locale}/${values.slug.join("/")}`;
+  const path = "/" + locale + "/" + values.slug.join("/");
   if (isReservedPublicationPath(path)) notFound();
-  return { locale, result: await resolvePublicDocument(locale, path) };
+  const result = await resolvePublicDocument(locale, path);
+  // Published documents and redirect history retain priority over the experiments namespace.
+  const key = values.slug[1];
+  const standalone =
+    result === undefined &&
+    values.slug.length === 2 &&
+    values.slug[0] === "labs" &&
+    key !== undefined &&
+    interactiveKey.test(key)
+      ? await loadStandalone(key)
+      : undefined;
+  return { locale, result, standalone };
 }
 
 export async function generateMetadata({ params }: { params: PageParams }): Promise<Metadata> {
-  const { result } = await load(params);
+  const { result, standalone } = await load(params);
+  if (standalone) return { title: standalone.title };
   return result?.type === "document"
     ? { title: result.title, description: result.description }
     : {};
 }
 
 export default async function DocumentPage({ params }: { params: PageParams }) {
-  const { locale, result } = await load(params);
+  const { locale, result, standalone } = await load(params);
+  if (standalone) {
+    return (
+      <article className="document-page interactive-standalone">
+        <nav className="breadcrumbs" aria-label={locale === "ko" ? "현재 위치" : "Breadcrumb"}>
+          <Link href={"/" + locale + "/archive"}>{siteCopy(locale).allRecords}</Link>
+          <span aria-hidden="true">/</span>
+          <span>{locale === "ko" ? "인터랙티브 실험" : "Interactive lab"}</span>
+        </nav>
+        <header>
+          <h1>{standalone.title}</h1>
+        </header>
+        <div className="render-block interactive">
+          <iframe
+            title={standalone.title}
+            srcDoc={createInteractiveSrcDoc(standalone)}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+          />
+        </div>
+      </article>
+    );
+  }
   if (!result) notFound();
   if (result.type === "redirect") {
     if (result.status === 301 || result.status === 308) permanentRedirect(result.toPath);
@@ -95,7 +138,11 @@ export default async function DocumentPage({ params }: { params: PageParams }) {
         <Link href={`/${locale}/archive`}>← {copy.back}</Link>
         <a href="#main-content">{copy.top} ↑</a>
       </nav>
-      <DocumentEnhancer key={result.artifact.sourceHash} locale={locale} />
+      <DocumentEnhancer
+        key={result.path + ":" + result.artifact.sourceHash}
+        locale={locale}
+        documentPath={result.path}
+      />
     </article>
   );
 }

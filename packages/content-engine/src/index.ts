@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import rehypeShiki from "@shikijs/rehype";
 import type { CompiledDocument, Heading, Locale, RenderBlock } from "@archive/contracts";
-import { LOCALES } from "@archive/contracts";
+import { interactiveKeyPattern, LOCALES } from "@archive/contracts";
 import { defaultSchema } from "hast-util-sanitize";
 import { toString } from "mdast-util-to-string";
 import rehypeKatex from "rehype-katex";
@@ -64,6 +64,9 @@ const sanitizeSchema = {
       "dataStartSeconds",
       "dataSpace",
       "dataTitle",
+      "dataInteractiveKey",
+      "dataInteractiveRevision",
+      "dataInteractivePreset",
     ],
     section: [...(defaultSchema.attributes?.section ?? []), "className", "dataTone"],
     span: [...(defaultSchema.attributes?.span ?? []), "className"],
@@ -205,6 +208,32 @@ function compilationPlugin(state: CompilationState) {
             dataRenderBlock: "hf-demo",
             dataSpace: space,
             ...(title === undefined ? {} : { dataTitle: title }),
+          },
+        };
+        return;
+      }
+
+      if (node.name === "interactive" && node.type === "leafDirective") {
+        const key = requiredString(attributes, "id", "interactive directive");
+        const revisionText = requiredString(attributes, "revision", "interactive directive");
+        const revision = Number(revisionText);
+        const preset = optionalString(attributes, "preset");
+        const validKey = new RegExp(interactiveKeyPattern);
+        if (!validKey.test(key) || (preset !== undefined && !validKey.test(preset))) {
+          throw new ContentCompilationError("interactive id and preset must be valid keys");
+        }
+        if (!/^[1-9]\d{0,9}$/.test(revisionText) || revision > 2_147_483_647) {
+          throw new ContentCompilationError("interactive revision must be a positive integer");
+        }
+        state.blocks.push({ type: "interactive", key, revision, ...(preset ? { preset } : {}) });
+        node.data = {
+          hName: "div",
+          hProperties: {
+            className: ["render-block", "interactive"],
+            dataRenderBlock: "interactive",
+            dataInteractiveKey: key,
+            dataInteractiveRevision: revision,
+            ...(preset ? { dataInteractivePreset: preset } : {}),
           },
         };
         return;

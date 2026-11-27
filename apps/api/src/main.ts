@@ -32,9 +32,12 @@ import { knowledgeProviderFromEnvironment, ProviderError } from "@archive/conten
 import { LOCALES, type Locale } from "@archive/contracts";
 import { createGoogleAnalyticsReporting } from "./services/google-analytics.js";
 import { buildApp } from "./app.js";
-import { createJwtAuthenticator } from "./plugins/auth.js";
+import { interactiveService } from "./services/interactive.js";
+import { createDraftWriterAuthenticator, createJwtAuthenticator } from "./plugins/auth.js";
+import { agentDraftService } from "./services/agent-drafts.js";
 import { createR2MediaStorage } from "./services/media-storage.js";
 import { createHybridSearch } from "./services/hybrid-search.js";
+import { siteConfigurationService } from "./services/site-configuration.js";
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name];
@@ -67,21 +70,35 @@ function mediaStorageFromEnvironment() {
 
 async function main(): Promise<void> {
   const database = createDatabaseFromEnvironment();
+  const jwksUrl = requiredEnvironment("SUPABASE_JWKS_URL");
+  const issuer = process.env.SUPABASE_JWT_ISSUER;
+  const audience = process.env.SUPABASE_JWT_AUDIENCE;
+  const publisherRole = process.env.PUBLISHER_ROLE ?? "archive_admin";
+  const compilerVersion = process.env.CONTENT_COMPILER_VERSION ?? "content-engine-v1";
   const authenticate = createJwtAuthenticator({
-    jwksUrl: requiredEnvironment("SUPABASE_JWKS_URL"),
-    ...(process.env.SUPABASE_JWT_ISSUER === undefined
-      ? {}
-      : { issuer: process.env.SUPABASE_JWT_ISSUER }),
-    ...(process.env.SUPABASE_JWT_AUDIENCE === undefined
-      ? {}
-      : { audience: process.env.SUPABASE_JWT_AUDIENCE }),
-    requiredRole: process.env.PUBLISHER_ROLE ?? "archive_admin",
+    jwksUrl,
+    ...(issuer === undefined ? {} : { issuer }),
+    ...(audience === undefined ? {} : { audience }),
+    requiredRole: publisherRole,
   });
   const media = mediaStorageFromEnvironment();
   const provider = knowledgeProviderFromEnvironment(process.env, 6000);
   const app = buildApp({
     logger: true,
     authenticate,
+    interactive: interactiveService(database.db),
+    siteConfiguration: siteConfigurationService(database.db),
+    ...(issuer?.trim() && audience?.trim()
+      ? {
+          agentDrafts: agentDraftService(database.db, compilerVersion),
+          authenticateDraftWriter: createDraftWriterAuthenticator({
+            jwksUrl,
+            issuer,
+            audience,
+            publisherRole,
+          }),
+        }
+      : {}),
     ai: {
       enqueueEmbedding: (input, actor) => {
         if (!provider) throw new ProviderError("AI_PROVIDER_DISABLED");
@@ -131,13 +148,7 @@ async function main(): Promise<void> {
     workflow: {
       createContent: (input, actor) => createContentIdentity(database.db, input, actor.id),
       createRevision: (contentId, input, actor) =>
-        createDraftRevision(
-          database.db,
-          contentId,
-          input,
-          actor.id,
-          process.env.CONTENT_COMPILER_VERSION ?? "content-engine-v1",
-        ),
+        createDraftRevision(database.db, contentId, input, actor.id, compilerVersion),
       reviewRevision: (revisionId, input, actor) =>
         reviewRevision(database.db, revisionId, input, actor.id),
       reviewTranslation: (localizedRevisionId, input, actor) =>

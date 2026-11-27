@@ -1053,6 +1053,18 @@ main {
   min-height: 36rem;
   aspect-ratio: auto;
 }
+.render-block.interactive iframe {
+  min-height: 24rem;
+  aspect-ratio: auto;
+  background: var(--panel);
+}
+.interactive-standalone .render-block iframe {
+  min-height: clamp(28rem, 78svh, 65rem);
+}
+.interactive-standalone-link {
+  display: inline-block;
+  margin: 0.65rem 1rem;
+}
 .render-block-error {
   white-space: pre-wrap;
   color: var(--signal);

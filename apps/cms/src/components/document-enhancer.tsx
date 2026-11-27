@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import type { Locale } from "@archive/contracts";
+import { createInteractiveSrcDoc, type InteractiveArtifact, type Locale } from "@archive/contracts";
+import { interactivePreviewKey } from "@/lib/interactive-preview";
 
 const diagramSources = new WeakMap<HTMLElement, string>();
 
@@ -39,7 +40,13 @@ function enhanceHuggingFace(block: HTMLElement): void {
   block.dataset.enhanced = "true";
 }
 
-export function DocumentEnhancer({ locale = "en" }: { locale?: Locale }) {
+export function DocumentEnhancer({
+  locale = "en",
+  interactives,
+}: {
+  locale?: Locale;
+  interactives?: Record<string, InteractiveArtifact> | undefined;
+}) {
   useEffect(() => {
     const root = document.querySelector<HTMLElement>("[data-compiled-document]");
     if (!root) return;
@@ -49,6 +56,28 @@ export function DocumentEnhancer({ locale = "en" }: { locale?: Locale }) {
     for (const block of blocks) {
       if (block.dataset.renderBlock === "youtube") enhanceYouTube(block);
       if (block.dataset.renderBlock === "hf-demo") enhanceHuggingFace(block);
+    }
+    for (const block of root.querySelectorAll<HTMLElement>('[data-render-block="interactive"]')) {
+      const key = block.dataset.interactiveKey;
+      const revision = block.dataset.interactiveRevision;
+      const preset = block.dataset.interactivePreset;
+      const artifact =
+        key && revision ? interactives?.[interactivePreviewKey(key, revision, preset)] : undefined;
+      if (!artifact) {
+        block.textContent =
+          locale === "ko"
+            ? "이 콘텐츠의 미리보기를 사용할 수 없습니다."
+            : "Interactive preview unavailable.";
+        continue;
+      }
+      const frame = document.createElement("iframe");
+      frame.className = "interactive-frame";
+      frame.title = artifact.title;
+      frame.loading = "lazy";
+      frame.referrerPolicy = "no-referrer";
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.srcdoc = createInteractiveSrcDoc(artifact);
+      block.replaceChildren(frame);
     }
     for (const table of root.querySelectorAll<HTMLTableElement>("table")) {
       table.tabIndex = 0;
@@ -91,7 +120,7 @@ export function DocumentEnhancer({ locale = "en" }: { locale?: Locale }) {
     return () => {
       cancelled = true;
     };
-  }, [locale]);
+  }, [locale, interactives]);
 
   return null;
 }

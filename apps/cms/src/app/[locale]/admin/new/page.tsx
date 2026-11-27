@@ -4,7 +4,12 @@ import type { AdminDraft } from "@archive/contracts";
 import { DraftEditor } from "@/components/draft-editor";
 import { getAdminSession } from "@/lib/admin-auth.server";
 import { requireLocale } from "@/lib/routing";
-import { ArchiveApiError, archiveApiRequest, listAdminContents } from "@/lib/archive-api.server";
+import {
+  ArchiveApiError,
+  archiveApiRequest,
+  listAdminContents,
+  listAdminInteractives,
+} from "@/lib/archive-api.server";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +23,19 @@ export default async function NewDraftPage({
   const locale = requireLocale((await params).locale);
   const session = await getAdminSession();
   if (!session) redirect(`/${locale}/admin/login`);
+  const { items } = await listAdminInteractives(session.accessToken).catch((error: unknown) => {
+    if (error instanceof ArchiveApiError && error.status === 404) return { items: [] };
+    throw error;
+  });
+  const interactives = items
+    .filter((item) => item.status === "PUBLISHED")
+    .map(({ id, key, revision, title, presets }) => ({
+      id,
+      key,
+      revision,
+      title,
+      presets: Object.keys(presets),
+    }));
   const contentId = (await searchParams).contentId;
   const content = contentId
     ? (await listAdminContents(session.accessToken)).items.find((item) => item.id === contentId)
@@ -55,6 +73,7 @@ export default async function NewDraftPage({
       </header>
       <DraftEditor
         locale={locale}
+        interactives={interactives}
         {...(content ? { content } : {})}
         {...(draft ? { draft } : {})}
       />

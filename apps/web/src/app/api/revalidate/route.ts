@@ -36,8 +36,12 @@ export async function POST(request: Request) {
   if (scope) {
     // Publication and access changes must not serve the previous shared data on the next visit.
     revalidateTag(publicCacheTag(scope.locale), { expire: 0 });
-    revalidatePath(`/${scope.locale}`);
-    revalidatePath(`/${scope.locale}/archive`);
+    if (scope.layout) {
+      revalidatePath(`/${scope.locale}`, "layout");
+    } else {
+      revalidatePath(`/${scope.locale}`);
+      revalidatePath(`/${scope.locale}/archive`);
+    }
     for (const path of scope.paths) revalidatePath(path);
   }
   return NextResponse.json({ accepted: true, revalidated: scope?.paths ?? [] });

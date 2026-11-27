@@ -35,7 +35,7 @@ export class WorkflowInvariantError extends Error {
 const hashSource = (source: string) => createHash("sha256").update(source, "utf8").digest("hex");
 
 export async function createContentIdentity(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "insert">,
   input: CreateContentInput,
   actorId: string,
   now = new Date(),
@@ -56,7 +56,7 @@ export async function createContentIdentity(
 }
 
 export async function createDraftRevision(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "transaction">,
   contentId: string,
   input: CreateRevisionInput,
   actorId: string,

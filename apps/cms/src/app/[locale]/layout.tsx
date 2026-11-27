@@ -2,6 +2,8 @@ import Link from "next/link";
 import Image from "next/image";
 import { requireLocale } from "@/lib/routing";
 import { cmsCopy } from "@/lib/copy";
+import { interactiveCopy } from "@/lib/interactive-copy";
+import { siteConfigCopy } from "@/lib/site-config-copy";
 
 export default async function LocaleLayout({
   children,
@@ -30,6 +32,8 @@ export default async function LocaleLayout({
             {copy.newDraft}
             <span>＋</span>
           </Link>
+          <Link href={`/${locale}/admin/interactives`}>{interactiveCopy(locale).library}</Link>
+          <Link href={`/${locale}/admin/site`}>{siteConfigCopy(locale).title}</Link>
           <Link href={`/${locale}/admin/taxonomy`}>
             {locale === "ko" ? "분류·태그" : "Taxonomy"}
             <span>02</span>

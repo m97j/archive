@@ -1,3 +1,4 @@
+import type { PublishedRevision, SiteConfiguration } from "@archive/contracts";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -16,6 +17,8 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+
+type InteractivePresets = Record<string, Record<string, string | number | boolean>>;
 
 const auditColumns = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -566,6 +569,116 @@ export const jobs = pgTable(
   ],
 ).enableRLS();
 
+export const interactiveRevisions = pgTable(
+  "interactive_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    key: varchar("key", { length: 64 }).notNull(),
+    revision: integer("revision").notNull(),
+    title: text("title").notNull(),
+    sourceHtml: text("source_html").notNull(),
+    sourceFiles: jsonb("source_files").$type<Record<string, string>>().notNull().default({}),
+    sourceHash: varchar("source_hash", { length: 64 }).notNull(),
+    presets: jsonb("presets").$type<InteractivePresets>().notNull(),
+    actorId: uuid("actor_id").notNull(),
+    jobId: uuid("job_id")
+      .notNull()
+      .unique()
+      .references(() => jobs.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("interactive_revisions_key_revision_uidx").on(table.key, table.revision),
+    check("interactive_revisions_positive_revision", sql`${table.revision} > 0`),
+    check("interactive_revisions_key_format", sql`${table.key} ~ '^[a-z][a-z0-9-]{0,63}$'`),
+    check("interactive_revisions_hash_format", sql`${table.sourceHash} ~ '^[a-f0-9]{64}$'`),
+    check("interactive_revisions_presets_shape", sql`jsonb_typeof(${table.presets}) = 'object'`),
+    check(
+      "interactive_revisions_source_files_shape",
+      sql`jsonb_typeof(${table.sourceFiles}) = 'object'`,
+    ),
+  ],
+).enableRLS();
+
+export const agentDraftReceipts = pgTable(
+  "agent_draft_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorId: uuid("actor_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    requestHash: varchar("request_hash", { length: 64 }).notNull(),
+    kind: varchar("kind", { length: 11 }).$type<"document" | "interactive">().notNull(),
+    key: varchar("key", { length: 160 }).notNull(),
+    contentId: uuid("content_id").references(() => contents.id, { onDelete: "restrict" }),
+    locale: localeEnum("locale"),
+    documentRevisionId: uuid("document_revision_id").references(() => contentRevisions.id, {
+      onDelete: "restrict",
+    }),
+    interactiveRevisionId: uuid("interactive_revision_id").references(
+      () => interactiveRevisions.id,
+      {
+        onDelete: "restrict",
+      },
+    ),
+    revisionNumber: integer("revision_number").notNull(),
+    jobId: uuid("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("agent_draft_receipts_actor_request_uidx").on(table.actorId, table.requestId),
+    check("agent_draft_receipts_hash_format", sql`${table.requestHash} ~ '^[a-f0-9]{64}$'`),
+    check("agent_draft_receipts_positive_revision", sql`${table.revisionNumber} > 0`),
+    check(
+      "agent_draft_receipts_kind_fields",
+      sql`(
+        ${table.kind} = 'document' and ${table.contentId} is not null and ${table.locale} is not null
+        and ${table.documentRevisionId} is not null and ${table.interactiveRevisionId} is null
+      ) or (
+        ${table.kind} = 'interactive' and ${table.contentId} is null and ${table.locale} is null
+        and ${table.documentRevisionId} is null and ${table.interactiveRevisionId} is not null
+      )`,
+    ),
+  ],
+).enableRLS();
+
+export const interactiveArtifacts = pgTable(
+  "interactive_artifacts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .unique()
+      .references(() => interactiveRevisions.id, { onDelete: "restrict" }),
+    html: text("html").notNull(),
+    sourceHash: varchar("source_hash", { length: 64 }).notNull(),
+    artifactHash: varchar("artifact_hash", { length: 64 }).notNull(),
+    preparedAt: timestamp("prepared_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("interactive_artifacts_source_hash_format", sql`${table.sourceHash} ~ '^[a-f0-9]{64}$'`),
+    check("interactive_artifacts_hash_format", sql`${table.artifactHash} ~ '^[a-f0-9]{64}$'`),
+  ],
+).enableRLS();
+
+export const interactivePublications = pgTable("interactive_publications", {
+  revisionId: uuid("revision_id")
+    .primaryKey()
+    .references(() => interactiveArtifacts.revisionId, { onDelete: "restrict" }),
+  actorId: uuid("actor_id").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}).enableRLS();
+
+export const interactiveStandalonePublications = pgTable("interactive_standalone_publications", {
+  key: varchar("key", { length: 64 }).primaryKey(),
+  revisionId: uuid("revision_id")
+    .notNull()
+    .references(() => interactivePublications.revisionId, { onDelete: "restrict" }),
+  actorId: uuid("actor_id").notNull(),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+}).enableRLS();
+
 export const outboxEvents = pgTable(
   "outbox_events",
   {
@@ -593,6 +706,74 @@ export const outboxEvents = pgTable(
     ),
     index("outbox_events_dispatch_idx").on(table.status, table.availableAt),
     check("outbox_events_attempts_valid", sql`${table.attempts} >= 0 and ${table.maxAttempts} > 0`),
+  ],
+).enableRLS();
+
+// Locale-bound append-only snapshots; only pointers are updated during a release.
+export const siteConfigurationRevisions = pgTable(
+  "site_configuration_revisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    locale: localeEnum("locale").notNull(),
+    revisionNumber: integer("revision_number").notNull(),
+    config: jsonb("config").$type<SiteConfiguration>().notNull(),
+    authoredBy: uuid("authored_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("site_config_revisions_locale_id_uidx").on(table.locale, table.id),
+    uniqueIndex("site_config_revisions_locale_number_uidx").on(table.locale, table.revisionNumber),
+    check("site_config_revision_number_positive", sql`${table.revisionNumber} > 0`),
+    check("site_config_revision_object", sql`jsonb_typeof(${table.config}) = 'object'`),
+  ],
+).enableRLS();
+
+export const siteConfigurations = pgTable(
+  "site_configurations",
+  {
+    locale: localeEnum("locale").primaryKey(),
+    id: uuid("id").notNull().defaultRandom(),
+    draftRevisionId: uuid("draft_revision_id").notNull(),
+    publishedRevisionId: uuid("published_revision_id"),
+    releaseVersion: integer("release_version").notNull().default(0),
+  },
+  (table) => [
+    foreignKey({
+      name: "site_config_draft_revision_fk",
+      columns: [table.locale, table.draftRevisionId],
+      foreignColumns: [siteConfigurationRevisions.locale, siteConfigurationRevisions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "site_config_published_revision_fk",
+      columns: [table.locale, table.publishedRevisionId],
+      foreignColumns: [siteConfigurationRevisions.locale, siteConfigurationRevisions.id],
+    }).onDelete("restrict"),
+    check(
+      "site_config_release_version_valid",
+      sql`(${table.releaseVersion} = 0 and ${table.publishedRevisionId} is null)
+        or (${table.releaseVersion} > 0 and ${table.publishedRevisionId} is not null)`,
+    ),
+  ],
+).enableRLS();
+
+export const siteConfigurationReleases = pgTable(
+  "site_configuration_releases",
+  {
+    locale: localeEnum("locale").notNull(),
+    releaseVersion: integer("release_version").notNull(),
+    revisionId: uuid("revision_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+    documentPublication: jsonb("document_publication").$type<PublishedRevision>(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.locale, table.releaseVersion] }),
+    foreignKey({
+      name: "site_config_release_revision_fk",
+      columns: [table.locale, table.revisionId],
+      foreignColumns: [siteConfigurationRevisions.locale, siteConfigurationRevisions.id],
+    }).onDelete("restrict"),
+    check("site_config_release_positive", sql`${table.releaseVersion} > 0`),
   ],
 ).enableRLS();
 

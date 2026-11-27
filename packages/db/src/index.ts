@@ -17,6 +17,9 @@ export * from "./navigation.js";
 export * from "./admin-content.js";
 export * from "./content-access.js";
 export * from "./ai.js";
+export * from "./interactive.js";
+export * from "./agent-drafts.js";
+export * from "./site-configuration.js";
 export { schema };
 export { databasePoolConfig } from "./runtime-config.js";
 

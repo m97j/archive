@@ -3,12 +3,15 @@ import { randomUUID } from "node:crypto";
 import type {
   PublishRevisionInput,
   PublishedRevision,
+  RenderBlock,
   RevisionPublishedPayload,
 } from "@archive/contracts";
 import { isReservedPublicationPath } from "@archive/contracts";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { ArchiveDatabase } from "./index.js";
+import { hasPublishedInteractiveReference, interactiveStandalonePathTaken } from "./interactive.js";
+
 import {
   contentRevisions,
   localizedRevisions,
@@ -25,6 +28,8 @@ export type PublicationInvariantCode =
   | "REVISION_NOT_APPROVED"
   | "TRANSLATION_NOT_REVIEWED"
   | "ARTIFACT_SOURCE_MISMATCH"
+  | "INTERACTIVE_REFERENCE_NOT_PUBLISHED"
+  | "INTERACTIVE_STANDALONE_PATH_TAKEN"
   | "REVISION_ALREADY_PUBLISHED_AT_DIFFERENT_PATH"
   | "RESERVED_PUBLICATION_PATH";
 
@@ -46,7 +51,7 @@ export interface PublishRevisionOptions {
 
 /** Atomically moves a locale publication pointer and records redirect + outbox history. */
 export async function publishLocalizedRevision(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "transaction">,
   input: PublishRevisionInput,
   options: PublishRevisionOptions = {},
 ): Promise<PublishedRevision> {
@@ -72,6 +77,7 @@ export async function publishLocalizedRevision(
         translationStatus: localizedRevisions.translationStatus,
         sourceHash: localizedRevisions.sourceHash,
         artifactSourceHash: renderArtifacts.sourceHash,
+        blocks: renderArtifacts.blocks,
       })
       .from(localizedRevisions)
       .innerJoin(contentRevisions, eq(contentRevisions.id, localizedRevisions.revisionId))
@@ -119,6 +125,31 @@ export async function publishLocalizedRevision(
       throw new PublicationInvariantError(
         "ARTIFACT_SOURCE_MISMATCH",
         "Render artifact was compiled from a different source",
+      );
+    }
+
+    for (const block of candidate.blocks as RenderBlock[]) {
+      if (
+        block.type === "interactive" &&
+        !(await hasPublishedInteractiveReference(tx as unknown as ArchiveDatabase, block))
+      ) {
+        throw new PublicationInvariantError(
+          "INTERACTIVE_REFERENCE_NOT_PUBLISHED",
+          "Publish the exact interactive revision and check its preset before publishing this document",
+        );
+      }
+    }
+
+    if (
+      await interactiveStandalonePathTaken(
+        tx as unknown as ArchiveDatabase,
+        input.locale,
+        input.path,
+      )
+    ) {
+      throw new PublicationInvariantError(
+        "INTERACTIVE_STANDALONE_PATH_TAKEN",
+        "The publication path is used by a standalone interactive",
       );
     }
 

@@ -22,6 +22,7 @@ import { createSignedWebhookHandler } from "./jobs/publication-webhook.js";
 import { runCompilationBatch, type CompilationJobRepository } from "./jobs/run-compile.js";
 import { runOutboxBatch, type OutboxRepository } from "./jobs/run-outbox.js";
 import { runAiBatch, type AiJobRepository } from "./jobs/run-ai.js";
+import { runInteractiveBatch } from "./jobs/run-interactive.js";
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name];
@@ -134,6 +135,11 @@ async function main(): Promise<void> {
         const compilationResult = await runCompilationBatch(compilationRepository, {
           batchSize: Math.min(batchSize, 10),
         });
+        const interactive = await runInteractiveBatch(
+          database.db,
+          workerId,
+          Math.min(batchSize, 10),
+        );
         // Inference never blocks publication cache invalidation or document compilation.
         if (provider && !aiTask && Date.now() >= nextAiPoll) {
           aiTask = runAiBatch(aiRepository, provider)
@@ -153,13 +159,17 @@ async function main(): Promise<void> {
             REVISION_PUBLISHED: publicationHandler,
             DOCUMENT_COMPILED: webhook,
             CONTENT_ACCESS_CHANGED: webhook,
+            SITE_CONFIG_PUBLISHED: webhook,
           },
           { batchSize },
         );
-        if (result.claimed === 0 && compilationResult.claimed === 0) {
+        if (result.claimed === 0 && compilationResult.claimed === 0 && interactive.claimed === 0) {
           await delay(pollMilliseconds, controller.signal);
         } else
-          logger.info({ outbox: result, compilation: compilationResult }, "worker batch processed");
+          logger.info(
+            { outbox: result, compilation: compilationResult, interactive },
+            "worker batch processed",
+          );
       } catch (error) {
         const errorCode =
           typeof error === "object" &&

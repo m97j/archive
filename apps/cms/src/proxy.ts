@@ -6,4 +6,6 @@ export function proxy(request: NextRequest) {
   return updateSupabaseSession(request);
 }
 
-export const config = { matcher: ["/:locale/admin/:path*", "/api/admin/:path*"] };
+export const config = {
+  matcher: ["/:locale/admin/:path*", "/admin/site-preview/:path*", "/api/admin/:path*"],
+};

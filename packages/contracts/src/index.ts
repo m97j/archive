@@ -1,5 +1,9 @@
 import { type Static, Type, type TLiteral, type TUnion } from "@sinclair/typebox";
 
+export * from "./site-config.js";
+export * from "./site-config-defaults.js";
+import { SiteConfigurationSchema } from "./site-config.js";
+
 type LiteralSchemas<T extends readonly string[]> = {
   -readonly [K in keyof T]: TLiteral<T[K]>;
 };
@@ -121,12 +125,105 @@ const CalloutBlockSchema = Type.Object({
   html: Type.String(),
 });
 
+export const interactiveKeyPattern = "^[a-z][a-z0-9-]{0,63}$";
+export const InteractiveKeySchema = Type.String({ pattern: interactiveKeyPattern });
+export const interactiveFilePattern =
+  "^(?=.{1,100}$)[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*[.](?:js|css)$";
+export const interactiveSourceByteLimit = 800_000;
+
+const noNullCharacters = "^[^\\u0000]*$";
+const InteractiveHtmlSchema = Type.String({
+  minLength: 1,
+  maxLength: 200_000,
+  pattern: noNullCharacters,
+});
+const InteractivePreparedHtmlSchema = Type.String({
+  minLength: 1,
+  maxLength: interactiveSourceByteLimit,
+  pattern: noNullCharacters,
+});
+const InteractiveFilesSchema = Type.Record(
+  Type.String({ pattern: interactiveFilePattern }),
+  Type.String({ maxLength: 200_000, pattern: noNullCharacters }),
+  { maxProperties: 12, additionalProperties: false },
+);
+export const InteractivePresetSchema = Type.Record(
+  InteractiveKeySchema,
+  Type.Union([Type.String({ maxLength: 500 }), Type.Number(), Type.Boolean()]),
+  { maxProperties: 32, additionalProperties: false },
+);
+export type InteractivePreset = Static<typeof InteractivePresetSchema>;
+
+const InteractivePresetsSchema = Type.Record(InteractiveKeySchema, InteractivePresetSchema, {
+  maxProperties: 24,
+  additionalProperties: false,
+});
+const InteractiveRevisionNumberSchema = Type.Integer({ minimum: 1, maximum: 2_147_483_647 });
+
+export const InteractiveDraftInputSchema = Type.Object(
+  {
+    key: InteractiveKeySchema,
+    title: Type.String({ minLength: 1, maxLength: 200 }),
+    html: InteractiveHtmlSchema,
+    files: Type.Optional(InteractiveFilesSchema),
+    presets: InteractivePresetsSchema,
+  },
+  { additionalProperties: false },
+);
+export type InteractiveDraftInput = Static<typeof InteractiveDraftInputSchema>;
+
+export const InteractiveRevisionSchema = Type.Object({
+  id: Type.String({ format: "uuid" }),
+  ...InteractiveDraftInputSchema.properties,
+  revision: InteractiveRevisionNumberSchema,
+  status: stringEnum(["PENDING", "READY", "PUBLISHED", "FAILED"]),
+  preparedHtml: Type.Optional(InteractivePreparedHtmlSchema),
+  standalone: Type.Optional(Type.Boolean()),
+});
+export type InteractiveRevision = Static<typeof InteractiveRevisionSchema>;
+
+export const InteractivePublishInputSchema = Type.Object(
+  { standalone: Type.Optional(Type.Boolean()) },
+  { additionalProperties: false },
+);
+export type InteractivePublishInput = Static<typeof InteractivePublishInputSchema>;
+
+export const InteractiveArtifactSchema = Type.Object({
+  title: InteractiveDraftInputSchema.properties.title,
+  html: InteractivePreparedHtmlSchema,
+  preset: InteractivePresetSchema,
+  standalone: Type.Optional(Type.Boolean()),
+});
+export type InteractiveArtifact = Static<typeof InteractiveArtifactSchema>;
+
+export const InteractivePublicQuerySchema = Type.Object(
+  {
+    locale: LocaleSchema,
+    path: Type.String({ minLength: 1, maxLength: 2048 }),
+    key: InteractiveKeySchema,
+    revision: InteractiveRevisionNumberSchema,
+    preset: Type.Optional(InteractiveKeySchema),
+  },
+  { additionalProperties: false },
+);
+export type InteractivePublicQuery = Static<typeof InteractivePublicQuerySchema>;
+
+const InteractiveBlockSchema = Type.Object({
+  type: Type.Literal("interactive"),
+  key: InteractiveKeySchema,
+  revision: InteractiveRevisionNumberSchema,
+  preset: Type.Optional(InteractiveKeySchema),
+});
+
+export { createInteractiveSrcDoc } from "./interactive-frame.js";
+
 export const RenderBlockSchema = Type.Union([
   HtmlBlockSchema,
   MermaidBlockSchema,
   YouTubeBlockSchema,
   HuggingFaceDemoBlockSchema,
   CalloutBlockSchema,
+  InteractiveBlockSchema,
 ]);
 export type RenderBlock = Static<typeof RenderBlockSchema>;
 
@@ -796,3 +893,46 @@ export const AnalyticsReportSchema = Type.Object({
   ),
 });
 export type AnalyticsReport = Static<typeof AnalyticsReportSchema>;
+
+export const SiteConfigurationPublishedPayloadSchema = Type.Object({ locale: LocaleSchema });
+export type SiteConfigurationPublishedPayload = Static<
+  typeof SiteConfigurationPublishedPayloadSchema
+>;
+
+const siteRevisionId = Type.String({ format: "uuid" });
+const nullableSiteRevisionId = Type.Union([siteRevisionId, Type.Null()]);
+
+export const SaveSiteConfigurationInputSchema = Type.Object(
+  { config: SiteConfigurationSchema, expectedDraftRevisionId: nullableSiteRevisionId },
+  { additionalProperties: false },
+);
+export type SaveSiteConfigurationInput = Static<typeof SaveSiteConfigurationInputSchema>;
+
+export const PublishSiteConfigurationInputSchema = Type.Object(
+  {
+    revisionId: siteRevisionId,
+    expectedDraftRevisionId: nullableSiteRevisionId,
+    expectedPublishedRevisionId: nullableSiteRevisionId,
+    publication: Type.Optional(PublishRevisionInputSchema),
+  },
+  { additionalProperties: false },
+);
+export type PublishSiteConfigurationInput = Static<typeof PublishSiteConfigurationInputSchema>;
+
+export const AdminSiteConfigurationSchema = Type.Object({
+  config: SiteConfigurationSchema,
+  contentPaths: Type.Record(siteRevisionId, Type.String()),
+  draftRevisionId: nullableSiteRevisionId,
+  publishedRevisionId: nullableSiteRevisionId,
+  revisions: Type.Array(
+    Type.Object({
+      id: siteRevisionId,
+      number: Type.Integer({ minimum: 1 }),
+      createdAt: Type.String({ format: "date-time" }),
+    }),
+  ),
+  pendingPublications: Type.Array(
+    Type.Object({ label: Type.String(), input: PublishRevisionInputSchema }),
+  ),
+});
+export type AdminSiteConfiguration = Static<typeof AdminSiteConfigurationSchema>;

@@ -40,6 +40,8 @@ jobs:
           mkdir -p .hf-source/apps .hf-source/packages .hf-source/infra/huggingface
           cp package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json .npmrc .dockerignore .hf-source/
           cp -R apps/api apps/worker apps/cms .hf-source/apps/
+          mkdir -p .hf-source/apps/web
+          cp -R apps/web/src .hf-source/apps/web/
           cp -R packages/contracts packages/content-engine packages/db packages/observability .hf-source/packages/
           cp infra/huggingface/Dockerfile .hf-source/Dockerfile
           cp infra/huggingface/start.mjs .hf-source/infra/huggingface/start.mjs

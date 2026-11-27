@@ -17,6 +17,7 @@
     "format:check": "prettier --check .",
     "lint": "turbo run lint",
     "test": "turbo run test",
+    "test:agent-drafts": "node --test scripts/agent-drafts/client.test.mjs",
     "test:contract": "turbo run test:contract",
     "test:e2e": "playwright test",
     "test:integration": "turbo run test:integration",
@@ -28,6 +29,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
+    "@modelcontextprotocol/server": "2.4.0",
     "@playwright/test": "^1.55.0",
     "@types/node": "^24.0.0",
     "eslint": "^9.0.0",
@@ -36,6 +38,7 @@
     "turbo": "^2.0.0",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.0.0",
-    "vitest": "^4.0.0"
+    "vitest": "^4.0.0",
+    "zod": "4.5.4"
   }
 }

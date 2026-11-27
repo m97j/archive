@@ -1,7 +1,8 @@
 import type { Locale } from "@archive/contracts";
 import Image from "next/image";
-import Link from "next/link";
-import { siteCopy } from "@/lib/site-copy";
+import { siteHref, type SiteContentPaths, type SiteSection } from "../lib/site-configuration";
+import { siteCopy } from "../lib/site-copy";
+import { SiteLink } from "./site-link";
 import { ProjectArt } from "./project-art";
 
 const projects = [
@@ -152,12 +153,46 @@ export function ProfileIntro({ locale }: { locale: Locale }) {
 export function SelectedProjects({
   locale,
   compact = false,
+  section,
+  contentPaths = {},
+  preview = false,
 }: {
   locale: Locale;
   compact?: boolean;
+  section?: SiteSection;
+  contentPaths?: SiteContentPaths;
+  preview?: boolean;
 }) {
   const copy = siteCopy(locale);
-  const visibleProjects = compact ? projects.slice(0, 2) : projects;
+  const lead = section?.lead;
+  const leadPath = lead
+    ? siteHref(locale, lead.target, contentPaths)
+    : "https://github.com/m97j/axiom-world";
+  const customProjects = section?.links?.flatMap((link, index) => {
+    const href = siteHref(locale, link.target, contentPaths);
+    if (!href && !preview) return [];
+    const art = projects[index % projects.length]!;
+    return [
+      {
+        name: link.label,
+        key: index + ":" + link.label,
+        area: art.area,
+        href,
+        description: undefined,
+      },
+    ];
+  });
+  const selectedProjects =
+    customProjects ??
+    projects.map((project) => ({
+      key: project.repo,
+      name: project.name,
+      area: project.area,
+      href: "https://github.com/m97j/" + project.repo,
+      description: locale === "ko" ? project.ko : project.en,
+    }));
+  const visibleProjects = compact ? selectedProjects.slice(0, 2) : selectedProjects;
+  const directoryProjects = compact ? selectedProjects.slice(2) : [];
   return (
     <section
       className="selected-projects"
@@ -166,13 +201,13 @@ export function SelectedProjects({
     >
       <div className="section-heading">
         <div>
-          <p className="eyebrow">{copy.projectsEyebrow}</p>
-          <h2 id="projects-heading">{copy.projects}</h2>
+          <p className="eyebrow">{section?.eyebrow ?? copy.projectsEyebrow}</p>
+          <h2 id="projects-heading">{section?.title ?? copy.projects}</h2>
         </div>
         {compact ? (
-          <Link className="text-link" href={"/" + locale + "/spaces/work"}>
+          <SiteLink className="text-link" href={"/" + locale + "/spaces/work"} preview={preview}>
             {locale === "ko" ? "모든 작업" : "All work"} <span aria-hidden="true">↗</span>
-          </Link>
+          </SiteLink>
         ) : null}
       </div>
       <div className={"project-gallery" + (compact ? " is-compact" : "")}>
@@ -187,16 +222,17 @@ export function SelectedProjects({
               <span>01</span>
             </div>
             <h3>
-              <a href="https://github.com/m97j/axiom-world">
-                Axiom World <span aria-hidden="true">↗</span>
-              </a>
+              <SiteLink href={leadPath} preview={preview}>
+                {lead?.label ?? "Axiom World"} <span aria-hidden="true">↗</span>
+              </SiteLink>
             </h3>
             <p>
-              {compact
-                ? locale === "ko"
-                  ? "규칙과 행동 사이, 지능을 탐구하는 실험."
-                  : "Intelligence, between rules and action."
-                : copy.leadDescription}
+              {lead?.description ??
+                (compact
+                  ? locale === "ko"
+                    ? "규칙과 행동 사이, 지능을 탐구하는 실험."
+                    : "Intelligence, between rules and action."
+                  : copy.leadDescription)}
             </p>
             {!compact ? (
               <div className="project-links">
@@ -210,7 +246,7 @@ export function SelectedProjects({
         </article>
         <div className="project-grid" aria-label={copy.supporting}>
           {visibleProjects.map((project) => (
-            <article className="project-card" key={project.repo}>
+            <article className="project-card" key={project.key}>
               <div className="project-picture" aria-hidden="true">
                 <ProjectArt area={project.area} />
                 <span className="picture-arrow" aria-hidden="true">
@@ -220,23 +256,23 @@ export function SelectedProjects({
               <div className="project-caption">
                 <span className="eyebrow">{project.area}</span>
                 <h3>
-                  <a href={"https://github.com/m97j/" + project.repo}>
+                  <SiteLink href={project.href} preview={preview}>
                     {project.name} <span aria-hidden="true">↗</span>
-                  </a>
+                  </SiteLink>
                 </h3>
-                {!compact ? <p>{locale === "ko" ? project.ko : project.en}</p> : null}
+                {!compact && project.description ? <p>{project.description}</p> : null}
               </div>
             </article>
           ))}
         </div>
       </div>
-      {compact ? (
+      {directoryProjects.length ? (
         <nav className="project-directory" aria-label={copy.supporting}>
           <span>{locale === "ko" ? "더 살펴보기" : "Also exploring"}</span>
-          {projects.slice(2).map((project) => (
-            <a key={project.repo} href={"https://github.com/m97j/" + project.repo}>
+          {directoryProjects.map((project) => (
+            <SiteLink key={project.key} href={project.href} preview={preview}>
               {project.name} <span aria-hidden="true">↗</span>
-            </a>
+            </SiteLink>
           ))}
         </nav>
       ) : null}

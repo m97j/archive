@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { grantAdministrator, readConfiguration } from "./grant-admin.mjs";
+import { grantAdministrator, grantDraftWriter, readConfiguration } from "./grant-admin.mjs";
 
 const userId = "12345678-1234-1234-1234-123456789012";
 const configuration = { userId, email: "admin@example.com" };
@@ -53,6 +53,33 @@ test("apply preserves unrelated metadata and roles and targets exactly one UUID"
       },
     },
   ]);
+});
+
+test("draft bootstrap grants only draft writer, with no change in dry-run", async () => {
+  const client = mockClient();
+  assert.deepEqual(await grantDraftWriter(client, configuration), { status: "dry-run" });
+  assert.equal(client.updates.length, 0);
+  assert.deepEqual(await grantDraftWriter(client, configuration, { apply: true }), {
+    status: "applied",
+  });
+  assert.deepEqual(client.updates[0].attributes.app_metadata.roles, [
+    "editor",
+    "archive_draft_writer",
+  ]);
+});
+
+test("bootstrap refuses to combine administrator and draft writer roles", async () => {
+  const owner = mockClient({ roles: ["archive_admin"] });
+  const writer = mockClient({ roles: ["archive_draft_writer"] });
+  await assert.rejects(
+    grantDraftWriter(owner, configuration, { apply: true }),
+    /separate accounts/,
+  );
+  await assert.rejects(
+    grantAdministrator(writer, configuration, { apply: true }),
+    /separate accounts/,
+  );
+  assert.equal(owner.updates.length + writer.updates.length, 0);
 });
 
 test("already-present role is idempotent", async () => {

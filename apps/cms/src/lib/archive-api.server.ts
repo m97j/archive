@@ -1,4 +1,4 @@
-import type { AdminContentPage } from "@archive/contracts";
+import type { AdminContentPage, InteractiveRevision } from "@archive/contracts";
 
 export class ArchiveApiError extends Error {
   override readonly name = "ArchiveApiError";
@@ -35,6 +35,26 @@ export async function archiveApiRequest<T>(
     throw new ArchiveApiError(response.status, `Archive API request failed (${response.status})`);
   return (await response.json()) as T;
 }
+export function getAdminInteractiveRevision(
+  accessToken: string,
+  key: string,
+  revision: string | number,
+): Promise<InteractiveRevision> {
+  return archiveApiRequest(
+    "/v1/admin/interactives/" +
+      encodeURIComponent(key) +
+      "/revisions/" +
+      encodeURIComponent(revision),
+    { accessToken },
+  );
+}
+
+export function listAdminInteractives(
+  accessToken: string,
+): Promise<{ items: Omit<InteractiveRevision, "html" | "files" | "preparedHtml">[] }> {
+  return archiveApiRequest("/v1/admin/interactives", { accessToken });
+}
+
 export function listAdminContents(
   accessToken: string,
   includeArchived = false,

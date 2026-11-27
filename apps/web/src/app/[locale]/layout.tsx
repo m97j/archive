@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { SPACES } from "@archive/contracts";
+import { getPublishedSiteConfiguration } from "@/lib/archive-api.server";
 
 import { SiteHeader } from "@/components/site-header";
 import { requireLocale } from "@/lib/routing";
@@ -15,12 +15,13 @@ export default async function LocaleLayout({
 }: Readonly<{ children: ReactNode; params: Promise<{ locale: string }> }>) {
   const locale = requireLocale((await params).locale);
   const copy = siteCopy(locale);
+  const { config, contentPaths } = await getPublishedSiteConfiguration(locale);
   return (
     <div className="site-shell" lang={locale}>
       <a className="skip-link" href="#main-content">
         {copy.skip}
       </a>
-      <SiteHeader locale={locale} spaces={SPACES} />
+      <SiteHeader locale={locale} configuration={config} contentPaths={contentPaths} />
       <main id="main-content" tabIndex={-1}>
         {children}
       </main>

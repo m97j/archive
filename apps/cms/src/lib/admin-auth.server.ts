@@ -32,7 +32,7 @@ export function hasAdminRole(claims: Record<string, unknown>): boolean {
       for (const role of metadata.roles) if (typeof role === "string") roles.add(role);
     }
   }
-  return roles.has(requiredRole);
+  return !roles.has("archive_draft_writer") && roles.has(requiredRole);
 }
 
 export async function getAdminSession(): Promise<AdminSession | undefined> {

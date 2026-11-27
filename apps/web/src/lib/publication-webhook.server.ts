@@ -10,6 +10,7 @@ interface PublicationWebhookEvent {
 export interface PublicationRevalidationScope {
   locale: Locale;
   paths: string[];
+  layout?: true;
 }
 
 export function verifyWebhookSignature(body: string, signature: string | null, secret: string) {
@@ -24,20 +25,23 @@ export function verifyWebhookSignature(body: string, signature: string | null, s
 export function publicationRevalidationScope(
   event: PublicationWebhookEvent,
 ): PublicationRevalidationScope | undefined {
-  if (event.type !== "REVISION_PUBLISHED" && event.type !== "CONTENT_ACCESS_CHANGED")
-    return undefined;
-  if (typeof event.payload !== "object" || event.payload === null) return undefined;
-  const payload = event.payload as Record<string, unknown>;
-  const locale = payload.locale;
-  const path = payload.path;
+  const siteConfiguration = event.type === "SITE_CONFIG_PUBLISHED";
   if (
-    typeof locale !== "string" ||
-    !LOCALES.some((candidate) => candidate === locale) ||
-    typeof path !== "string" ||
-    !path.startsWith("/")
+    !siteConfiguration &&
+    event.type !== "REVISION_PUBLISHED" &&
+    event.type !== "CONTENT_ACCESS_CHANGED"
   ) {
     return undefined;
   }
+  if (typeof event.payload !== "object" || event.payload === null) return undefined;
+  const payload = event.payload as Record<string, unknown>;
+  const locale = payload.locale;
+  if (typeof locale !== "string" || !LOCALES.some((candidate) => candidate === locale)) {
+    return undefined;
+  }
+  if (siteConfiguration) return { locale: locale as Locale, paths: [], layout: true };
+  const path = payload.path;
+  if (typeof path !== "string" || !path.startsWith("/")) return undefined;
   const previousPath = payload.previousPath;
   const paths = [path];
   if (typeof previousPath === "string" && previousPath.startsWith("/")) paths.push(previousPath);
