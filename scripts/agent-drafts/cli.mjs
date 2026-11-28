@@ -1,23 +1,26 @@
 import { clientErrorMessage, createDraftClient, DraftClientError, readJson } from "./client.mjs";
 import { maxRequestBytes } from "./contract.mjs";
 
-const [command, receiptId, ...rest] = process.argv.slice(2);
+const [command, ...args] = process.argv.slice(2);
+const writeMethods = new Map([
+  ["create-document", "createDocument"],
+  ["create-interactive", "createInteractive"],
+  ["revise-document", "reviseDocument"],
+]);
 
 try {
   let result;
-  if (
-    (command === "create-document" || command === "create-interactive") &&
-    receiptId === undefined
-  ) {
+  if (writeMethods.has(command) && args.length === 0) {
     const client = createDraftClient();
     const payload = await readJson(process.stdin, maxRequestBytes);
-    const submit = command === "create-document" ? client.createDocument : client.createInteractive;
-    result = await submit(payload);
-  } else if (command === "status" && receiptId && rest.length === 0) {
-    result = await createDraftClient().getStatus({ receiptId });
+    result = await client[writeMethods.get(command)](payload);
+  } else if (command === "status" && args.length === 1) {
+    result = await createDraftClient().getStatus({ receiptId: args[0] });
+  } else if (command === "read-document" && args.length === 2) {
+    result = await createDraftClient().readDocument({ contentId: args[0], locale: args[1] });
   } else {
     throw new DraftClientError(
-      "Use create-document or create-interactive with JSON on stdin, or status followed by a receipt UUID.",
+      "Use create-document, create-interactive or revise-document with JSON on stdin, read-document <contentId> <locale>, or status <receiptId>.",
     );
   }
 

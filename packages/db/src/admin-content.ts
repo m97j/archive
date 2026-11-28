@@ -93,7 +93,7 @@ export async function listAdminContent(
 }
 
 export async function getAdminDraft(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "select">,
   contentId: string,
   locale: Locale,
 ): Promise<AdminDraft | undefined> {

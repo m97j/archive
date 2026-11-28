@@ -71,3 +71,37 @@ uses opt-in before optional tracking, equivalent decline/accept actions and easy
 Review processing notice, retention, international transfers and tested subject-data erasure
 including repository history before enabling either analysis flag. Do not place health records,
 credentials or arbitrary enterprise logs in this general archive dataset pipeline.
+
+## Delegated authoring in the CMS
+
+The CMS owner signs in as usual, then opens **Agent access**. Issue a token for the
+task, set its lifetime, and select the target when the task revises an existing
+document. The CMS displays the token once. Active credentials can be revoked
+from the same page. Apply the delegation migration 0013 before deploying the CMS.
+
+A token authorizes one of these actions. A document revision preserves the
+public release and appends a new draft based on the supplied current revision.
+
+| Task                                                     | CLI operation                        | MCP tool                    |
+| -------------------------------------------------------- | ------------------------------------ | --------------------------- |
+| Create a private document                                | `create-document`                    | `create_document_draft`     |
+| Fetch the current draft source for the assigned document | `read-document <contentId> <locale>` | `get_document_for_revision` |
+| Append a revision to the assigned document               | `revise-document`                    | `revise_document_draft`     |
+| Create an independent interactive draft                  | `create-interactive`                 | `create_interactive_draft`  |
+| Check a receipt created by this token                    | `status <receiptId>`                 | `get_draft_status`          |
+
+Pass the token as `ARCHIVE_AGENT_GRANT_TOKEN` in the CLI or MCP process
+environment. Keep it in the client's secret mechanism or an isolated shell
+environment. Avoid putting it in command arguments, shared configuration, or chat.
+Use `ARCHIVE_AGENT_TARGET=local` with `ARCHIVE_AGENT_LOCAL_ORIGIN` set to
+the loopback API origin for development. After rollout, use
+`ARCHIVE_AGENT_TARGET=production` with the private Space's read token supplied
+as `ARCHIVE_AGENT_HF_TOKEN`. That token provides Space access, and the task
+token provides document authorization.
+
+The CLI accepts UTF-8 JSON on standard input for write commands. Reuse the same
+`requestId` when retrying an identical submission. For a revision, first read the
+document and use the returned `revisionId` as `sourceRevisionId`. If another
+revision intervenes, read the latest source and reconcile the edit before submitting
+a new request. A ready receipt means the draft compiled. Publishing and changes
+to public visibility still require the CMS administrator.

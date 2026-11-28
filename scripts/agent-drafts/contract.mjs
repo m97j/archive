@@ -17,16 +17,35 @@ const interactiveSource = z
 
 export const maxRequestBytes = 2_100_000;
 
-export const documentDraftInput = z.strictObject({
-  requestId: z
-    .uuid()
-    .describe("Client-generated UUID. Reuse it when retrying the same submission."),
-  canonicalKey,
+const requestId = z
+  .uuid()
+  .describe("Client-generated UUID. Reuse it when retrying the same submission.");
+const documentFields = {
   locale,
   slug: z.string().min(1).max(240),
   title: z.string().min(1).max(500),
   description: z.string().max(2_000).optional(),
   sourceMarkdown: z.string().min(1).max(2_000_000),
+};
+
+export const documentDraftInput = z.strictObject({
+  requestId,
+  canonicalKey,
+  ...documentFields,
+});
+
+export const documentRevisionInput = z.strictObject({
+  requestId,
+  contentId: z.uuid(),
+  sourceRevisionId: z.uuid(),
+  ...documentFields,
+});
+
+export const readDocumentInput = z.strictObject({ contentId: z.uuid(), locale });
+export const documentSource = z.object({
+  contentId: readDocumentInput.shape.contentId,
+  revisionId: z.uuid(),
+  ...documentFields,
 });
 
 export const interactiveDraftInput = z.strictObject({

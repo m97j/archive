@@ -600,6 +600,43 @@ export const interactiveRevisions = pgTable(
   ],
 ).enableRLS();
 
+export const agentGrantScopes = [
+  "CREATE_DOCUMENT",
+  "REVISE_DOCUMENT",
+  "CREATE_INTERACTIVE",
+] as const;
+export type AgentGrantScope = (typeof agentGrantScopes)[number];
+
+export const agentAuthoringGrants = pgTable(
+  "agent_authoring_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    issuedBy: uuid("issued_by").notNull(),
+    label: varchar("label", { length: 80 }).notNull(),
+    scope: varchar("scope", { length: 18 }).$type<AgentGrantScope>().notNull(),
+    contentId: uuid("content_id").references(() => contents.id, { onDelete: "restrict" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("agent_authoring_grants_token_hash_uidx").on(table.tokenHash),
+    index("agent_authoring_grants_owner_created_idx").on(table.issuedBy, table.createdAt),
+    check("agent_authoring_grants_token_hash_format", sql`${table.tokenHash} ~ '^[a-f0-9]{64}$'`),
+    check(
+      "agent_authoring_grants_scope_target",
+      sql`(${table.scope} = 'REVISE_DOCUMENT' and ${table.contentId} is not null)
+          or (${table.scope} in ('CREATE_DOCUMENT', 'CREATE_INTERACTIVE') and ${table.contentId} is null)`,
+    ),
+    check("agent_authoring_grants_expiry", sql`${table.expiresAt} > ${table.createdAt}`),
+    check(
+      "agent_authoring_grants_revocation",
+      sql`${table.revokedAt} is null or ${table.revokedAt} >= ${table.createdAt}`,
+    ),
+  ],
+).enableRLS();
+
 export const agentDraftReceipts = pgTable(
   "agent_draft_receipts",
   {

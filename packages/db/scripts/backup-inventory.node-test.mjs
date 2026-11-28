@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 
-import { databaseInventory, inventoryMismatch } from "./backup.mjs";
+import { databaseInventory, inventoryMismatch, snapshotInventory } from "./backup.mjs";
 
 test("restore fingerprints ignore session formatting and retain actual row and RLS checks", async (t) => {
   const db = await PGlite.create();
@@ -51,4 +51,27 @@ test("mismatch diagnostics contain counts without table names, hashes or rows", 
     ],
   );
   assert.deepEqual(result, { missing: 1, unexpected: 1, rowCount: 1, rowContent: 1, rls: 0 });
+});
+
+test("the inventory uses one read-only connection and drops it if rollback fails", async () => {
+  for (const rollbackFails of [false, true]) {
+    const calls = [];
+    const releases = [];
+    const client = {
+      async query(sql) {
+        calls.push(sql);
+        if (sql === "ROLLBACK" && rollbackFails) throw new Error("rollback failed");
+        return { rows: [] };
+      },
+      release(destroy = false) {
+        releases.push(destroy);
+      },
+    };
+    const run = snapshotInventory({ connect: async () => client });
+    if (rollbackFails) await assert.rejects(run, /rollback failed/);
+    else assert.deepEqual(await run, []);
+    assert.equal(calls[0], "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    assert.equal(calls.at(-1), "ROLLBACK");
+    assert.deepEqual(releases, [rollbackFails]);
+  }
 });

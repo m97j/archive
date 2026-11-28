@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -9,6 +9,10 @@ import { expect, it } from "vitest";
 import {
   createAgentDraft,
   getAgentDraftReceipt,
+  issueAgentGrant,
+  listAgentGrants,
+  revokeAgentGrant,
+  withAgentGrant,
   type AgentDraftInput,
   type ArchiveDatabase,
 } from "../../src/index.js";
@@ -66,6 +70,7 @@ it("preserves authored drafts with durable owner-scoped receipts and private pub
     });
     expect(receipt).not.toHaveProperty("sourceMarkdown");
     const [identity] = await db.select().from(schema.contents);
+    if (!identity) throw new Error("Expected authored content");
     const [revision] = await db.select().from(schema.contentRevisions);
     const [locale] = await db.select().from(schema.localizedRevisions);
     expect(identity).toMatchObject({ visibility: "PRIVATE", kind: "DOC", ownerId: writerId });
@@ -137,7 +142,100 @@ it("preserves authored drafts with durable owner-scoped receipts and private pub
     await expect(create(invalidDocument)).rejects.toThrow();
     expect(await db.select().from(schema.contents)).toHaveLength(1);
     expect(await db.select().from(schema.agentDraftReceipts)).toHaveLength(2);
+
+    const owner = randomUUID();
+    const revisedInput = {
+      kind: "revision",
+      body: {
+        contentId: identity.id,
+        sourceRevisionId: receipt.revisionId,
+        locale: "ko",
+        slug: "docs/agent-draft",
+        title: "Delegated revision",
+        sourceMarkdown: "# Revisions share the same content identity",
+      },
+    } satisfies AgentDraftInput;
+    const delegated = await issueAgentGrant(db, owner, {
+      label: "  Rewrite the existing draft  ",
+      scope: "REVISE_DOCUMENT",
+      contentId: identity.id,
+      expiresInMinutes: 5,
+    });
+    const otherGrant = await issueAgentGrant(db, owner, {
+      label: "Other authoring session",
+      scope: "REVISE_DOCUMENT",
+      contentId: identity.id,
+      expiresInMinutes: 5,
+    });
+    expect(delegated.token).toMatch(/^arc_job_[A-Za-z0-9_-]{43}$/);
+    expect(delegated.grant).toMatchObject({
+      label: "Rewrite the existing draft",
+      scope: "REVISE_DOCUMENT",
+    });
+    const storedGrants = await db.select().from(schema.agentAuthoringGrants);
+    const hashes = storedGrants.map((grant) => grant.tokenHash);
+    expect(hashes).toContain(createHash("sha256").update(delegated.token).digest("hex"));
+    expect(JSON.stringify(storedGrants)).not.toContain(delegated.token);
+    await expect(listAgentGrants(db, owner)).resolves.toHaveLength(2);
+    await expect(listAgentGrants(db, writerId)).resolves.toEqual([]);
+    await expect(revokeAgentGrant(db, writerId, delegated.grant.id)).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(
+      withAgentGrant(db, delegated.token, { scope: "CREATE_DOCUMENT" }, async () => null),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      withAgentGrant(
+        db,
+        delegated.token,
+        { scope: "REVISE_DOCUMENT", contentId: randomUUID() },
+        async () => null,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const requirement = { scope: "REVISE_DOCUMENT", contentId: identity.id } as const;
+    const revisionRequest = randomUUID();
+    const revise = (token: string, requestId: string) =>
+      withAgentGrant(db, token, requirement, (tx, grant) =>
+        createAgentDraft(tx, grant.id, requestId, revisedInput, "test", grant.issuedBy),
+      );
+    const revised = await revise(delegated.token, revisionRequest);
+    expect(revised).toMatchObject({ contentId: identity.id, revisionNumber: 2, kind: "document" });
+    await expect(revise(delegated.token, revisionRequest)).resolves.toEqual(revised);
+    await expect(revise(otherGrant.token, randomUUID())).rejects.toMatchObject({
+      code: "DRAFT_BASE_STALE",
+    });
+    await expect(
+      withAgentGrant(db, otherGrant.token, { scope: "RECEIPT" }, (tx, grant) =>
+        getAgentDraftReceipt(tx, grant.id, revised.receiptId),
+      ),
+    ).resolves.toBeUndefined();
+    const [revisedRow] = await db
+      .select()
+      .from(schema.contentRevisions)
+      .where(eq(schema.contentRevisions.id, revised.revisionId));
+    expect(revisedRow).toMatchObject({
+      authoredBy: delegated.grant.id,
+      sourceRevisionId: receipt.revisionId,
+      status: "DRAFT",
+    });
+    expect(await db.select().from(schema.contents)).toEqual([identity]);
+    await expect(resolvePublicContent(db, "ko", "/ko/docs/agent-draft")).resolves.toBeUndefined();
+
+    const revoked = await revokeAgentGrant(db, owner, delegated.grant.id);
+    expect(revoked.revokedAt).toBeDefined();
+    await expect(revokeAgentGrant(db, owner, delegated.grant.id)).resolves.toEqual(revoked);
+    await expect(revise(delegated.token, revisionRequest)).rejects.toMatchObject({ status: 401 });
+    const now = Date.now();
+    await db
+      .update(schema.agentAuthoringGrants)
+      .set({
+        createdAt: new Date(now - 10 * 60_000),
+        expiresAt: new Date(now - 5 * 60_000),
+      })
+      .where(eq(schema.agentAuthoringGrants.id, otherGrant.grant.id));
+    await expect(revise(otherGrant.token, randomUUID())).rejects.toMatchObject({ status: 401 });
   } finally {
     await client.close();
   }
-}, 30_000);
+}, 45_000);

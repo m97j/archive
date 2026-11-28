@@ -37,23 +37,18 @@ export async function databaseInventory(client) {
 
 export async function snapshotInventory(pool) {
   const client = await pool.connect();
-  let released = false;
+  let inventory;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    try {
-      return await databaseInventory(client);
-    } finally {
-      try {
-        await client.query("ROLLBACK");
-      } catch (error) {
-        client.release(true);
-        released = true;
-        throw error;
-      }
-    }
-  } finally {
-    if (!released) client.release();
+    inventory = await databaseInventory(client);
+    await client.query("ROLLBACK");
+  } catch (error) {
+    // Destroy the pinned connection so an unsuccessful transaction cannot be reused.
+    client.release(true);
+    throw error;
   }
+  client.release();
+  return inventory;
 }
 
 export function inventoryMismatch(before, after) {

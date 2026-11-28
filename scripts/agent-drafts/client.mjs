@@ -1,18 +1,23 @@
 import { Buffer } from "node:buffer";
-import { URL } from "node:url";
+import { URL, URLSearchParams } from "node:url";
 import { TextDecoder } from "node:util";
 import {
   documentDraftInput,
+  documentRevisionInput,
+  documentSource,
   draftReceipt,
   interactiveDraftInput,
   maxRequestBytes,
+  readDocumentInput,
   statusInput,
 } from "./contract.mjs";
 
 const productionOrigin = "https://m97j-archive-core.hf.space";
 const draftPath = "/v1/agent/drafts";
 const tokenPattern = /^[A-Za-z0-9_.~-]+$/;
+const grantTokenPattern = /^arc_job_[A-Za-z0-9_-]{43}$/;
 const maximumReceiptBytes = 16_384;
+const maximumSourceBytes = maxRequestBytes + maximumReceiptBytes;
 
 export class DraftClientError extends Error {}
 
@@ -24,13 +29,26 @@ function readToken(env, name) {
   return "Bearer " + token;
 }
 
+function readAgentToken(env, legacyName) {
+  const token = env.ARCHIVE_AGENT_GRANT_TOKEN;
+  if (token !== undefined) {
+    if (!grantTokenPattern.test(token)) {
+      throw new DraftClientError("ARCHIVE_AGENT_GRANT_TOKEN is invalid.");
+    }
+    return "Bearer " + token;
+  }
+  // Older Archive deployments still accept the dedicated writer JWT during rollout.
+  if (env[legacyName] !== undefined) return readToken(env, legacyName);
+  throw new DraftClientError("Set ARCHIVE_AGENT_GRANT_TOKEN to the token issued by the CMS.");
+}
+
 function getConnection(env) {
   if (env.ARCHIVE_AGENT_TARGET === "production") {
     return {
       origin: productionOrigin,
       headers: {
         Authorization: readToken(env, "ARCHIVE_AGENT_HF_TOKEN"),
-        "X-Archive-User-Authorization": readToken(env, "ARCHIVE_AGENT_DRAFT_JWT"),
+        "X-Archive-User-Authorization": readAgentToken(env, "ARCHIVE_AGENT_DRAFT_JWT"),
       },
     };
   }
@@ -53,7 +71,7 @@ function getConnection(env) {
     return {
       origin,
       headers: {
-        "X-Archive-User-Authorization": readToken(env, "ARCHIVE_AGENT_LOCAL_DRAFT_JWT"),
+        "X-Archive-User-Authorization": readAgentToken(env, "ARCHIVE_AGENT_LOCAL_DRAFT_JWT"),
       },
     };
   }
@@ -63,12 +81,15 @@ function getConnection(env) {
 
 const rejectionMessages = new Map([
   [400, "Archive rejected the draft fields."],
-  [401, "Archive authentication failed. Check the current draft-writer session and Space access."],
-  [403, "Archive denied draft access. Check the draft-writer role and Space access."],
-  [404, "The receipt or draft API is unavailable to this identity."],
+  [
+    401,
+    "Archive authentication failed. Check the CMS grant token, its expiration, and Space access.",
+  ],
+  [403, "Archive denied access to this task or document. Check the scope of the CMS grant."],
+  [404, "The document, receipt, or draft API is unavailable to this grant."],
   [
     409,
-    "The content key or request ID is already in use. Retry only with the original request ID and identical fields.",
+    "The content key, request ID, or source revision conflicts with Archive. Reuse the original request ID only for an identical retry.",
   ],
   [413, "The draft exceeds the Archive API size limit."],
   [
@@ -103,10 +124,17 @@ export function clientErrorMessage(error) {
   return error instanceof DraftClientError ? error.message : "The Archive draft operation failed.";
 }
 
+function sameId(left, right) {
+  return left?.toLowerCase() === right.toLowerCase();
+}
+
 export function createDraftClient(env = process.env, fetchResponse = globalThis.fetch) {
   const { origin, headers } = getConnection(env);
 
-  async function request(path, { body, status = 200, kind, signal } = {}) {
+  async function request(
+    path,
+    { body, status = 200, signal, schema = draftReceipt, limit = maximumReceiptBytes } = {},
+  ) {
     const timeout = globalThis.AbortSignal.timeout(15_000);
     const options = {
       headers: { ...headers, Accept: "application/json" },
@@ -138,21 +166,22 @@ export function createDraftClient(env = process.env, fetchResponse = globalThis.
       );
     }
 
-    let result;
     try {
-      const raw = await readJson(response.body, maximumReceiptBytes);
-      result = draftReceipt.safeParse(raw);
+      return schema.parse(await readJson(response.body, limit));
     } catch {
-      throw new DraftClientError("Archive did not return a valid draft receipt.");
+      throw new DraftClientError(
+        schema === draftReceipt
+          ? "Archive did not return a valid draft receipt."
+          : "Archive did not return valid document source.",
+      );
     }
-    if (
-      !result.success ||
-      (kind && result.data.kind !== kind) ||
-      (body && result.data.key !== (body.key ?? body.canonicalKey))
-    ) {
+  }
+
+  async function submit(path, body, matches, signal) {
+    const result = await request(path, { body, status: 201, signal });
+    if (!matches(result))
       throw new DraftClientError("Archive did not return a matching draft receipt.");
-    }
-    return result.data;
+    return result;
   }
 
   return {
@@ -163,7 +192,51 @@ export function createDraftClient(env = process.env, fetchResponse = globalThis.
           "Supply requestId, canonicalKey, locale, slug, title and sourceMarkdown. Description is optional.",
         );
       }
-      return request("/documents", { body: body.data, status: 201, kind: "document", signal });
+      const { canonicalKey, locale } = body.data;
+      return submit(
+        "/documents",
+        body.data,
+        (result) =>
+          result.kind === "document" && result.key === canonicalKey && result.locale === locale,
+        signal,
+      );
+    },
+    async reviseDocument(input, signal) {
+      const body = documentRevisionInput.safeParse(input);
+      if (!body.success) {
+        throw new DraftClientError(
+          "Supply requestId, contentId, sourceRevisionId, locale, slug, title and sourceMarkdown. Description is optional.",
+        );
+      }
+      const { contentId, locale } = body.data;
+      return submit(
+        "/revisions",
+        body.data,
+        (result) =>
+          result.kind === "document" &&
+          sameId(result.contentId, contentId) &&
+          result.locale === locale,
+        signal,
+      );
+    },
+    async readDocument(input, signal) {
+      const parsed = readDocumentInput.safeParse(input);
+      if (!parsed.success) {
+        throw new DraftClientError("Supply a valid content UUID and document locale.");
+      }
+      const { contentId, locale } = parsed.data;
+      const result = await request(
+        "/documents/" + contentId + "?" + new URLSearchParams({ locale }),
+        {
+          signal,
+          schema: documentSource,
+          limit: maximumSourceBytes,
+        },
+      );
+      if (!sameId(result.contentId, contentId) || result.locale !== locale) {
+        throw new DraftClientError("Archive did not return the requested document source.");
+      }
+      return result;
     },
     async createInteractive(input, signal) {
       const body = interactiveDraftInput.safeParse(input);
@@ -172,12 +245,12 @@ export function createDraftClient(env = process.env, fetchResponse = globalThis.
           "Supply requestId, key, title, html and presets. Named CSS and JS files are optional.",
         );
       }
-      return request("/interactives", {
-        body: body.data,
-        status: 201,
-        kind: "interactive",
+      return submit(
+        "/interactives",
+        body.data,
+        (result) => result.kind === "interactive" && result.key === body.data.key,
         signal,
-      });
+      );
     },
     async getStatus(input, signal) {
       const parsed = statusInput.safeParse(input);
@@ -185,7 +258,7 @@ export function createDraftClient(env = process.env, fetchResponse = globalThis.
         throw new DraftClientError("Supply a valid draft receipt UUID.");
       }
       const result = await request("/" + parsed.data.receiptId, { signal });
-      if (result.receiptId.toLowerCase() !== parsed.data.receiptId.toLowerCase()) {
+      if (!sameId(result.receiptId, parsed.data.receiptId)) {
         throw new DraftClientError("Archive did not return a matching draft receipt.");
       }
       return result;

@@ -3,30 +3,39 @@ import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/s
 import { clientErrorMessage, createDraftClient } from "./client.mjs";
 import {
   documentDraftInput,
+  documentRevisionInput,
+  documentSource,
   draftReceipt,
   interactiveDraftInput,
   maxRequestBytes,
+  readDocumentInput,
   statusInput,
 } from "./contract.mjs";
 
 function buildServer(client) {
-  const server = new McpServer({ name: "archive-drafts", version: "1.0.0" });
+  const server = new McpServer({ name: "archive-drafts", version: "1.1.0" });
 
-  function register(name, description, inputSchema, action, readOnlyHint = false) {
+  function register(
+    name,
+    description,
+    inputSchema,
+    action,
+    { readOnlyHint = false, outputSchema = draftReceipt } = {},
+  ) {
     server.registerTool(
       name,
       {
         description,
         inputSchema,
-        outputSchema: draftReceipt,
+        outputSchema,
         annotations: { readOnlyHint, destructiveHint: false, idempotentHint: true },
       },
       async (input, context) => {
         try {
-          const receipt = await action(input, context.mcpReq.signal);
+          const result = await action(input, context.mcpReq.signal);
           return {
-            content: [{ type: "text", text: JSON.stringify(receipt) }],
-            structuredContent: receipt,
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
           };
         } catch (error) {
           return {
@@ -55,7 +64,20 @@ function buildServer(client) {
     "Retrieve the preparation status of a draft submitted by this identity, using its receipt UUID.",
     statusInput,
     client.getStatus,
-    true,
+    { readOnlyHint: true },
+  );
+  register(
+    "get_document_for_revision",
+    "Read the current editable source and base revision ID for the document authorized by the CMS grant.",
+    readDocumentInput,
+    client.readDocument,
+    { readOnlyHint: true, outputSchema: documentSource },
+  );
+  register(
+    "revise_document_draft",
+    "Create a new draft revision of the document authorized by the CMS grant. Use the source revision ID from get_document_for_revision. Preserve requestId and all fields when retrying.",
+    documentRevisionInput,
+    client.reviseDocument,
   );
 
   return server;

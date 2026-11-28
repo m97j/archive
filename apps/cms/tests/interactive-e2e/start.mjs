@@ -33,7 +33,8 @@ for (const entry of entries) {
 const host = "127.0.0.1";
 const agentDrafts = process.env.ARCHIVE_E2E_AGENT_DRAFTS === "1";
 const siteCms = process.env.ARCHIVE_E2E_SITE_CMS === "1";
-const fixedPorts = agentDrafts || siteCms;
+const agentGrants = process.env.ARCHIVE_E2E_AGENT_GRANTS === "1";
+const fixedPorts = agentDrafts || siteCms || agentGrants;
 const webOrigin = "http://" + host + ":3040";
 const cmsOrigin = "http://" + host + ":3041";
 const webhookSecret = randomBytes(32).toString("base64url");
@@ -158,6 +159,10 @@ if (agentDrafts) {
       audience: "authenticated",
     }),
   };
+}
+if (agentGrants) {
+  const { agentGrantService } = await import("../../../api/dist/services/agent-grants.js");
+  agentOptions = { agentGrants: agentGrantService(db, compilerVersion) };
 }
 const {
   attachTag,
@@ -306,10 +311,12 @@ function startNext(name, port, env) {
     },
   );
 }
-const web = startNext("web", 3040, {
-  NEXT_PUBLIC_SITE_URL: webOrigin,
-  OUTBOX_WEBHOOK_SECRET: webhookSecret,
-});
+const web = agentGrants
+  ? null
+  : startNext("web", 3040, {
+      NEXT_PUBLIC_SITE_URL: webOrigin,
+      OUTBOX_WEBHOOK_SECRET: webhookSecret,
+    });
 const cms = startNext("cms", 3041, {
   SUPABASE_URL: authOrigin,
   SUPABASE_PUBLISHABLE_KEY: "interactive-e2e-fixture",
@@ -327,7 +334,7 @@ async function stop(exitCode = 0) {
   if (stopping) return;
   stopping = true;
   clearTimeout(timer);
-  for (const child of [web, cms]) child.kill();
+  for (const child of [web, cms]) child?.kill();
   await pending.catch(() => {});
   await app.close();
   await new Promise((resolve) => auth.close(resolve));
@@ -337,7 +344,7 @@ async function stop(exitCode = 0) {
 async function tick() {
   await runInteractiveBatch(db, workerId);
   await runCompilationBatch(compileRepository);
-  await runOutboxBatch(outbox, handlers);
+  if (!agentGrants) await runOutboxBatch(outbox, handlers);
 }
 function schedule() {
   if (!stopping) {
@@ -351,6 +358,7 @@ function schedule() {
   }
 }
 for (const child of [web, cms]) {
+  if (!child) continue;
   child.once("exit", () => void stop(1));
   child.once("error", (error) => {
     process.stderr.write("Local application failed: " + error.message + "\n");

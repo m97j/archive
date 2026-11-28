@@ -33,8 +33,8 @@ import { LOCALES, type Locale } from "@archive/contracts";
 import { createGoogleAnalyticsReporting } from "./services/google-analytics.js";
 import { buildApp } from "./app.js";
 import { interactiveService } from "./services/interactive.js";
-import { createDraftWriterAuthenticator, createJwtAuthenticator } from "./plugins/auth.js";
-import { agentDraftService } from "./services/agent-drafts.js";
+import { createJwtAuthenticator } from "./plugins/auth.js";
+import { agentGrantService } from "./services/agent-grants.js";
 import { createR2MediaStorage } from "./services/media-storage.js";
 import { createHybridSearch } from "./services/hybrid-search.js";
 import { siteConfigurationService } from "./services/site-configuration.js";
@@ -88,17 +88,7 @@ async function main(): Promise<void> {
     authenticate,
     interactive: interactiveService(database.db),
     siteConfiguration: siteConfigurationService(database.db),
-    ...(issuer?.trim() && audience?.trim()
-      ? {
-          agentDrafts: agentDraftService(database.db, compilerVersion),
-          authenticateDraftWriter: createDraftWriterAuthenticator({
-            jwksUrl,
-            issuer,
-            audience,
-            publisherRole,
-          }),
-        }
-      : {}),
+    agentGrants: agentGrantService(database.db, compilerVersion),
     ai: {
       enqueueEmbedding: (input, actor) => {
         if (!provider) throw new ProviderError("AI_PROVIDER_DISABLED");

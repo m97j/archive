@@ -4,8 +4,9 @@ import type { InteractiveDraftInput, LocalizedDraftInput, Locale } from "@archiv
 import { and, eq, sql } from "drizzle-orm";
 
 import type { ArchiveDatabase } from "./index.js";
+import { getAdminDraft } from "./admin-content.js";
 import { createInteractiveRevision } from "./interactive.js";
-import { agentDraftReceipts, interactiveRevisions, jobs } from "./schema/index.js";
+import { agentDraftReceipts, contents, interactiveRevisions, jobs } from "./schema/index.js";
 import { createContentIdentity, createDraftRevision } from "./workflow.js";
 
 export type AgentDocumentDraft = Pick<
@@ -13,13 +14,19 @@ export type AgentDocumentDraft = Pick<
   "locale" | "slug" | "title" | "description" | "sourceMarkdown"
 > & { canonicalKey: string };
 
+export type AgentDocumentRevision = Omit<AgentDocumentDraft, "canonicalKey"> & {
+  contentId: string;
+  sourceRevisionId: string;
+};
+
 export type AgentDraftInput =
   | { kind: "document"; body: AgentDocumentDraft }
+  | { kind: "revision"; body: AgentDocumentRevision }
   | { kind: "interactive"; body: InteractiveDraftInput };
 
 export interface AgentDraftReceipt {
   receiptId: string;
-  kind: AgentDraftInput["kind"];
+  kind: "document" | "interactive";
   key: string;
   revisionId: string;
   revisionNumber: number;
@@ -30,7 +37,7 @@ export interface AgentDraftReceipt {
 
 export class AgentDraftInvariantError extends Error {
   constructor(
-    readonly code: "DRAFT_REQUEST_CONFLICT" | "DRAFT_KEY_TAKEN",
+    readonly code: "DRAFT_REQUEST_CONFLICT" | "DRAFT_KEY_TAKEN" | "DRAFT_BASE_STALE",
     message: string,
   ) {
     super(message);
@@ -99,7 +106,7 @@ function responseReceipt({ receipt, jobStatus }: ReceiptRecord): AgentDraftRecei
 }
 
 export async function getAgentDraftReceipt(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "select">,
   actorId: string,
   receiptId: string,
 ): Promise<AgentDraftReceipt | undefined> {
@@ -109,39 +116,80 @@ export async function getAgentDraftReceipt(
   return result ? responseReceipt(result) : undefined;
 }
 
-async function createDocumentDraft(
-  db: Pick<ArchiveDatabase, "insert" | "transaction">,
-  body: AgentDocumentDraft,
+async function saveDocumentDraft(
+  db: Pick<ArchiveDatabase, "transaction">,
+  content: { id: string; canonicalKey: string },
+  translation: Omit<AgentDocumentDraft, "canonicalKey">,
   actorId: string,
   compilerVersion: string,
+  sourceRevisionId?: string,
 ) {
-  const { canonicalKey, ...translation } = body;
-  const content = await createContentIdentity(
-    db,
-    {
-      kind: "DOC",
-      canonicalKey,
-      visibility: "PRIVATE",
-    },
-    actorId,
-  );
   const revision = await createDraftRevision(
     db,
     content.id,
-    { translations: [translation] },
+    {
+      translations: [translation],
+      ...(sourceRevisionId === undefined ? {} : { sourceRevisionId }),
+    },
     actorId,
     compilerVersion,
   );
   const [localized] = revision.localizedRevisions;
   if (!localized) throw new Error("Draft revision has no locale");
   return {
-    key: canonicalKey,
+    key: content.canonicalKey,
     contentId: content.id,
     documentRevisionId: revision.revisionId,
     locale: translation.locale,
     revisionNumber: revision.revisionNumber,
     jobId: localized.compileJobId,
   };
+}
+
+async function createDocumentDraft(
+  db: Pick<ArchiveDatabase, "insert" | "transaction">,
+  body: AgentDocumentDraft,
+  actorId: string,
+  ownerId: string,
+  compilerVersion: string,
+) {
+  const { canonicalKey, ...translation } = body;
+  const content = await createContentIdentity(
+    db,
+    { kind: "DOC", canonicalKey, visibility: "PRIVATE" },
+    ownerId,
+  );
+  return saveDocumentDraft(db, content, translation, actorId, compilerVersion);
+}
+
+async function createDocumentRevision(
+  db: Pick<ArchiveDatabase, "execute" | "select" | "transaction">,
+  body: AgentDocumentRevision,
+  actorId: string,
+  compilerVersion: string,
+) {
+  const { sourceRevisionId, contentId, ...translation } = body;
+  // Use the same lock as CMS writes and archive changes before checking the base.
+  const id = contentId.toLowerCase();
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
+  const current = await getAdminDraft(db, id, translation.locale);
+  if (current?.revisionId !== sourceRevisionId.toLowerCase()) {
+    throw new AgentDraftInvariantError(
+      "DRAFT_BASE_STALE",
+      "Reload the latest draft before revising it",
+    );
+  }
+  const [content] = await db
+    .select({ id: contents.id, canonicalKey: contents.canonicalKey })
+    .from(contents)
+    .where(eq(contents.id, id))
+    .limit(1);
+  if (!content)
+    throw new AgentDraftInvariantError(
+      "DRAFT_BASE_STALE",
+      "Reload the latest draft before revising it",
+    );
+  return saveDocumentDraft(db, content, translation, actorId, compilerVersion, current.revisionId);
 }
 
 async function createInteractiveDraft(
@@ -164,11 +212,12 @@ async function createInteractiveDraft(
 }
 
 export async function createAgentDraft(
-  db: ArchiveDatabase,
+  db: Pick<ArchiveDatabase, "transaction">,
   actorId: string,
   requestId: string,
   input: AgentDraftInput,
   compilerVersion: string,
+  ownerId = actorId,
 ): Promise<AgentDraftReceipt> {
   const requestHash = hashRequest(input);
   const requestLock = `agent-draft:${actorId.toLowerCase()}:${requestId.toLowerCase()}`;
@@ -192,11 +241,19 @@ export async function createAgentDraft(
 
       const draft =
         input.kind === "document"
-          ? await createDocumentDraft(tx, input.body, actorId, compilerVersion)
-          : await createInteractiveDraft(tx, input.body, actorId);
+          ? await createDocumentDraft(tx, input.body, actorId, ownerId, compilerVersion)
+          : input.kind === "revision"
+            ? await createDocumentRevision(tx, input.body, actorId, compilerVersion)
+            : await createInteractiveDraft(tx, input.body, actorId);
       const [receipt] = await tx
         .insert(agentDraftReceipts)
-        .values({ ...draft, kind: input.kind, actorId, requestId, requestHash })
+        .values({
+          ...draft,
+          kind: input.kind === "revision" ? "document" : input.kind,
+          actorId,
+          requestId,
+          requestHash,
+        })
         .returning();
       if (!receipt) throw new Error("Unable to store draft receipt");
       return responseReceipt({ receipt, jobStatus: "PENDING" });

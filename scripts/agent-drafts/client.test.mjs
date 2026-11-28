@@ -10,6 +10,9 @@ import { createDraftClient, readJson } from "./client.mjs";
 const requestId = "00000000-0000-4000-8000-000000000001";
 const receiptId = "00000000-0000-4000-8000-000000000002";
 const revisionId = "00000000-0000-4000-8000-000000000003";
+const contentId = "00000000-0000-4000-8000-000000000004";
+const baseRevisionId = "00000000-0000-4000-8000-000000000005";
+const grant = "arc_job_" + "t".repeat(43);
 const documentInput = {
   requestId,
   canonicalKey: "docs/ko-note",
@@ -17,6 +20,16 @@ const documentInput = {
   slug: "ko-note",
   title: "한국어 문서",
   sourceMarkdown: "본문과 수식 $a^2$",
+};
+const { canonicalKey, ...documentFields } = documentInput;
+const revisionInput = { ...documentFields, contentId, sourceRevisionId: baseRevisionId };
+const documentSource = {
+  contentId,
+  revisionId: baseRevisionId,
+  locale: documentInput.locale,
+  slug: documentInput.slug,
+  title: documentInput.title,
+  sourceMarkdown: documentInput.sourceMarkdown,
 };
 const interactiveInput = {
   requestId,
@@ -29,12 +42,13 @@ const interactiveInput = {
 const documentReceipt = {
   receiptId,
   kind: "document",
-  key: documentInput.canonicalKey,
+  key: canonicalKey,
   revisionId,
   revisionNumber: 1,
   status: "PENDING",
   locale: "ko",
 };
+const revisionReceipt = { ...documentReceipt, contentId, revisionNumber: 2 };
 const interactiveReceipt = { ...documentReceipt, kind: "interactive", key: interactiveInput.key };
 delete interactiveReceipt.locale;
 
@@ -49,7 +63,7 @@ async function draftApi(t, handle) {
   return {
     ARCHIVE_AGENT_TARGET: "local",
     ARCHIVE_AGENT_LOCAL_ORIGIN: "http://127.0.0.1:" + server.address().port,
-    ARCHIVE_AGENT_LOCAL_DRAFT_JWT: "fake.local.jwt",
+    ARCHIVE_AGENT_GRANT_TOKEN: grant,
     ARCHIVE_AGENT_HF_TOKEN: "hf_production_unused",
     ARCHIVE_AGENT_DRAFT_JWT: "fake.prod.unused",
   };
@@ -79,6 +93,7 @@ test("production uses the fixed Space origin and separate auth headers", async (
       ARCHIVE_AGENT_LOCAL_DRAFT_JWT: "unused.local.jwt",
       ARCHIVE_AGENT_HF_TOKEN: "hf_workspace",
       ARCHIVE_AGENT_DRAFT_JWT: "draft.writer.jwt",
+      ARCHIVE_AGENT_GRANT_TOKEN: grant,
     },
     async (...args) => {
       requests.push(args);
@@ -94,7 +109,7 @@ test("production uses the fixed Space origin and separate auth headers", async (
   assert.equal(url, "https://m97j-archive-core.hf.space/v1/agent/drafts/documents");
   assert.equal(options.redirect, "error");
   assert.equal(options.headers.Authorization, "Bearer hf_workspace");
-  assert.equal(options.headers["X-Archive-User-Authorization"], "Bearer draft.writer.jwt");
+  assert.equal(options.headers["X-Archive-User-Authorization"], "Bearer " + grant);
   assert.deepEqual(JSON.parse(options.body), documentInput);
 });
 
@@ -126,7 +141,7 @@ test("local requires explicit loopback and credentials for that target", () => {
         ARCHIVE_AGENT_LOCAL_ORIGIN: "http://127.0.0.1:9999",
         ARCHIVE_AGENT_DRAFT_JWT: "unused.production.jwt",
       }),
-    /ARCHIVE_AGENT_LOCAL_DRAFT_JWT is missing/,
+    /ARCHIVE_AGENT_GRANT_TOKEN/,
   );
   assert.throws(
     () =>
@@ -135,6 +150,23 @@ test("local requires explicit loopback and credentials for that target", () => {
         ARCHIVE_AGENT_HF_TOKEN: "fake\nline",
       }),
     /ARCHIVE_AGENT_HF_TOKEN is missing or invalid/,
+  );
+});
+
+test("legacy writer JWT is accepted only when a new grant is not configured", async () => {
+  const env = {
+    ARCHIVE_AGENT_TARGET: "local",
+    ARCHIVE_AGENT_LOCAL_ORIGIN: "http://127.0.0.1:9999",
+    ARCHIVE_AGENT_LOCAL_DRAFT_JWT: "draft.writer.jwt",
+  };
+  const client = createDraftClient(env, async (_url, options) => {
+    assert.equal(options.headers["X-Archive-User-Authorization"], "Bearer draft.writer.jwt");
+    return Response.json(documentReceipt);
+  });
+  assert.deepEqual(await client.getStatus({ receiptId }), documentReceipt);
+  assert.throws(
+    () => createDraftClient({ ...env, ARCHIVE_AGENT_GRANT_TOKEN: "invalid" }),
+    /ARCHIVE_AGENT_GRANT_TOKEN is invalid/,
   );
 });
 
@@ -151,12 +183,16 @@ test("local request shapes and statuses, including idempotent retry and named so
     });
     if (request.url.endsWith("/documents")) sendJson(response, 201, documentReceipt);
     else if (request.url.endsWith("/interactives")) sendJson(response, 201, interactiveReceipt);
+    else if (request.url.endsWith("/revisions")) sendJson(response, 201, revisionReceipt);
+    else if (request.url.includes("/documents/")) sendJson(response, 200, documentSource);
     else sendJson(response, 200, { ...documentReceipt, status: "READY" });
   });
   const client = createDraftClient(env);
   assert.deepEqual(await client.createDocument(documentInput), documentReceipt);
   assert.deepEqual(await client.createDocument(documentInput), documentReceipt);
   assert.deepEqual(await client.createInteractive(interactiveInput), interactiveReceipt);
+  assert.deepEqual(await client.readDocument({ contentId, locale: "ko" }), documentSource);
+  assert.deepEqual(await client.reviseDocument(revisionInput), revisionReceipt);
   assert.equal((await client.getStatus({ receiptId })).status, "READY");
   assert.deepEqual(
     requests.map(({ path }) => path),
@@ -164,16 +200,19 @@ test("local request shapes and statuses, including idempotent retry and named so
       "/v1/agent/drafts/documents",
       "/v1/agent/drafts/documents",
       "/v1/agent/drafts/interactives",
+      "/v1/agent/drafts/documents/" + contentId + "?locale=ko",
+      "/v1/agent/drafts/revisions",
       "/v1/agent/drafts/" + receiptId,
     ],
   );
   for (const request of requests) {
     assert.equal(request.auth, undefined);
-    assert.equal(request.userAuth, "Bearer fake.local.jwt");
+    assert.equal(request.userAuth, "Bearer " + grant);
   }
   assert.deepEqual(requests[0].requestBody, documentInput);
   assert.deepEqual(requests[1].requestBody, documentInput);
   assert.deepEqual(requests[2].requestBody, interactiveInput);
+  assert.deepEqual(requests[4].requestBody, revisionInput);
 });
 
 test("rejects extra publish fields and untrusted receipts or responses", async (t) => {
@@ -195,9 +234,34 @@ test("rejects extra publish fields and untrusted receipts or responses", async (
   assert.equal(totalRequests, 0);
   await assert.rejects(client.createDocument(documentInput), {
     message:
-      "The content key or request ID is already in use. Retry only with the original request ID and identical fields.",
+      "The content key, request ID, or source revision conflicts with Archive. Reuse the original request ID only for an identical retry.",
   });
   await assert.rejects(client.getStatus({ receiptId }), /matching draft receipt/);
+});
+
+test("scoped reads and revisions reject mismatched document IDs, locales and extra fields", async () => {
+  const env = {
+    ARCHIVE_AGENT_TARGET: "local",
+    ARCHIVE_AGENT_LOCAL_ORIGIN: "http://127.0.0.1:9999",
+    ARCHIVE_AGENT_GRANT_TOKEN: grant,
+  };
+  const replies = [
+    Response.json({ ...documentSource, contentId: baseRevisionId }),
+    Response.json({ ...documentSource, locale: "en" }),
+    Response.json({ ...revisionReceipt, contentId: baseRevisionId }, { status: 201 }),
+    Response.json({ ...revisionReceipt, locale: "en" }, { status: 201 }),
+    Response.json({ ...documentSource, sourceMarkdown: "x".repeat(2_200_000) }),
+  ];
+  const client = createDraftClient(env, async () => replies.shift());
+  await assert.rejects(
+    client.reviseDocument({ ...revisionInput, publish: true }),
+    /Supply requestId/,
+  );
+  await assert.rejects(client.readDocument({ contentId, locale: "ko" }), /requested document/);
+  await assert.rejects(client.readDocument({ contentId, locale: "ko" }), /requested document/);
+  await assert.rejects(client.reviseDocument(revisionInput), /matching draft receipt/);
+  await assert.rejects(client.reviseDocument(revisionInput), /matching draft receipt/);
+  await assert.rejects(client.readDocument({ contentId, locale: "ko" }), /valid document source/);
 });
 
 test("refuses to follow an HTTP redirect", async (t) => {
@@ -210,42 +274,70 @@ test("refuses to follow an HTTP redirect", async (t) => {
   assert.deepEqual(requests, ["/v1/agent/drafts/" + receiptId]);
 });
 
-test(
-  "CLI JSON stdin submits the draft and emits only its receipt",
-  { timeout: 10_000 },
-  async (t) => {
+for (const { args, payload, responseBody, endpoint } of [
+  {
+    args: ["create-document"],
+    payload: documentInput,
+    responseBody: documentReceipt,
+    endpoint: "/documents",
+  },
+  {
+    args: ["revise-document"],
+    payload: revisionInput,
+    responseBody: revisionReceipt,
+    endpoint: "/revisions",
+  },
+  {
+    args: ["read-document", contentId, "ko"],
+    responseBody: documentSource,
+    endpoint: "/documents/" + contentId + "?locale=ko",
+  },
+]) {
+  test("CLI emits only the result for " + args[0], { timeout: 10_000 }, async (t) => {
     const received = [];
     const env = await draftApi(t, async (request, response) => {
-      received.push(await readJson(request, 2_100_000));
-      sendJson(response, 201, documentReceipt);
+      received.push(request.url);
+      if (request.method === "POST") received.push(await readJson(request, 2_100_000));
+      sendJson(response, payload ? 201 : 200, responseBody);
     });
-    const cli = run("cli.mjs", env, "create-document");
+    const cli = run("cli.mjs", env, ...args);
     const stdout = [];
     const stderr = [];
     cli.stdout.setEncoding("utf8").on("data", (data) => stdout.push(data));
     cli.stderr.setEncoding("utf8").on("data", (data) => stderr.push(data));
-    cli.stdin.end(JSON.stringify(documentInput));
+    cli.stdin.end(payload ? JSON.stringify(payload) : undefined);
     assert.equal((await once(cli, "close"))[0], 0, stderr.join(""));
-    assert.deepEqual(JSON.parse(stdout.join("")), documentReceipt);
-    assert.deepEqual(received, [documentInput]);
+    assert.deepEqual(JSON.parse(stdout.join("")), responseBody);
+    assert.deepEqual(received, ["/v1/agent/drafts" + endpoint, ...(payload ? [payload] : [])]);
     assert.deepEqual(stderr, []);
-  },
-);
+  });
+}
 
 for (const protocolVersion of ["2025-11-25", "2026-07-28"]) {
   test(
-    "stdio MCP on " + protocolVersion + " exposes the three draft-only tools",
+    "stdio MCP on " + protocolVersion + " exposes the five draft-only tools",
     { timeout: 10_000 },
     async (t) => {
       const requests = [];
       const env = await draftApi(t, async (request, response) => {
         if (request.method === "GET") {
           requests.push(request.url);
-          sendJson(response, 200, { ...interactiveReceipt, status: "READY" });
+          sendJson(
+            response,
+            200,
+            request.url.includes("/documents/")
+              ? documentSource
+              : { ...interactiveReceipt, status: "READY" },
+          );
           return;
         }
         requests.push(await readJson(request, 2_100_000));
-        sendJson(response, 201, interactiveReceipt);
+        const receipt = request.url.endsWith("/revisions")
+          ? revisionReceipt
+          : request.url.endsWith("/documents")
+            ? documentReceipt
+            : interactiveReceipt;
+        sendJson(response, 201, receipt);
       });
       const child = run("mcp.mjs", env);
       t.after(() => child.kill());
@@ -288,8 +380,19 @@ for (const protocolVersion of ["2025-11-25", "2026-07-28"]) {
       const list = await call("tools/list", {});
       assert.deepEqual(
         list.tools.map(({ name }) => name),
-        ["create_document_draft", "create_interactive_draft", "get_draft_status"],
+        [
+          "create_document_draft",
+          "create_interactive_draft",
+          "get_draft_status",
+          "get_document_for_revision",
+          "revise_document_draft",
+        ],
       );
+      const document = await call("tools/call", {
+        name: "create_document_draft",
+        arguments: documentInput,
+      });
+      assert.deepEqual(document.structuredContent, documentReceipt);
       const created = await call("tools/call", {
         name: "create_interactive_draft",
         arguments: interactiveInput,
@@ -300,7 +403,23 @@ for (const protocolVersion of ["2025-11-25", "2026-07-28"]) {
         arguments: { receiptId },
       });
       assert.deepEqual(status.structuredContent, { ...interactiveReceipt, status: "READY" });
-      assert.deepEqual(requests, [interactiveInput, "/v1/agent/drafts/" + receiptId]);
+      const source = await call("tools/call", {
+        name: "get_document_for_revision",
+        arguments: { contentId, locale: "ko" },
+      });
+      assert.deepEqual(source.structuredContent, documentSource);
+      const revised = await call("tools/call", {
+        name: "revise_document_draft",
+        arguments: revisionInput,
+      });
+      assert.deepEqual(revised.structuredContent, revisionReceipt);
+      assert.deepEqual(requests, [
+        documentInput,
+        interactiveInput,
+        "/v1/agent/drafts/" + receiptId,
+        "/v1/agent/drafts/documents/" + contentId + "?locale=ko",
+        revisionInput,
+      ]);
       child.stdin.end();
       assert.equal((await once(child, "close"))[0], 0, stderr.join(""));
     },

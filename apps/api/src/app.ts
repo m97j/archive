@@ -104,6 +104,7 @@ import {
 } from "@archive/contracts";
 import {
   AgentDraftInvariantError,
+  AgentGrantError,
   ArchiveInvariantError,
   InteractiveInvariantError,
   PublicationInvariantError,
@@ -119,6 +120,7 @@ import { ProviderError } from "@archive/content-engine";
 import { registerTelemetryRoutes } from "./services/telemetry.js";
 import type { InteractiveService } from "./services/interactive.js";
 import { registerAgentDraftRoutes, type AgentDraftService } from "./services/agent-drafts.js";
+import { registerAgentGrantRoutes, type AgentGrantService } from "./services/agent-grants.js";
 
 import {
   registerSiteConfigurationRoutes,
@@ -137,6 +139,7 @@ import type { AnalyticsProvider } from "./services/google-analytics.js";
 
 export interface BuildAppOptions {
   analytics?: AnalyticsProvider;
+  agentGrants?: AgentGrantService;
   agentDrafts?: AgentDraftService;
   siteConfiguration?: SiteConfigurationService;
   authenticateDraftWriter?: BuildAppOptions["authenticate"];
@@ -395,8 +398,19 @@ function registerRoutes(app: FastifyInstance, options: BuildAppOptions): void {
   registerTelemetryRoutes(app);
   if (options.siteConfiguration)
     registerSiteConfigurationRoutes(app, options.siteConfiguration, options.authenticate);
-  if (options.agentDrafts && options.authenticateDraftWriter) {
-    registerAgentDraftRoutes(app, options.agentDrafts, options.authenticateDraftWriter);
+  if (options.agentGrants) {
+    registerAgentGrantRoutes(app, options.agentGrants, options.authenticate);
+  } else {
+    const { agentDrafts, authenticateDraftWriter } = options;
+    if (agentDrafts && authenticateDraftWriter) {
+      registerAgentDraftRoutes(app, async (request, requirement, action) => {
+        if (requirement.scope === "REVISE_DOCUMENT") {
+          throw new AuthorizationError("A document grant is required");
+        }
+        const actor = await authenticateDraftWriter(request);
+        return action(agentDrafts, actor.id);
+      });
+    }
   }
   if (options.interactive)
     registerInteractiveRoutes(app, options.interactive, options.authenticate);
@@ -850,6 +864,9 @@ function registerRoutes(app: FastifyInstance, options: BuildAppOptions): void {
     }
     if (error instanceof AuthorizationError) {
       return reply.code(403).send({ error: "FORBIDDEN", message: error.message });
+    }
+    if (error instanceof AgentGrantError) {
+      return reply.code(error.status).send({ error: error.code });
     }
     if (error instanceof SiteConfigurationError) {
       const status =
