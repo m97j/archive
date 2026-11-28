@@ -6,6 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 
 const migrations = new URL("../../../supabase/migrations/", import.meta.url);
 const applicationTables = [
+  "agent_authoring_grants",
   "agent_draft_receipts",
   "assets",
   "claims",
