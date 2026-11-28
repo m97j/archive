@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { databasePoolConfig } from "../src/runtime-config.ts";
-import { databaseInventory } from "./backup.mjs";
+import { snapshotInventory } from "./backup.mjs";
 import { resolve, dirname } from "node:path";
 import { sha256 } from "./backup-format.mjs";
 import { deploymentConnection } from "./deployment-connection.mjs";
@@ -58,10 +58,10 @@ try {
     const age = Date.now() - Date.parse(receipt.createdAt);
     if (!Number.isFinite(age) || age < 0 || age > 60 * 60 * 1000)
       throw new Error("FRESH_BACKUP_REQUIRED");
-    if (JSON.stringify(await databaseInventory(pool)) !== JSON.stringify(receipt.inventory))
+    if (JSON.stringify(await snapshotInventory(pool)) !== JSON.stringify(receipt.inventory))
       throw new Error("SOURCE_CHANGED_SINCE_BACKUP");
     await migrate(drizzle(pool), { migrationsFolder: folder });
-    const after = await databaseInventory(pool);
+    const after = await snapshotInventory(pool);
     legacyDataPreserved =
       JSON.stringify(legacyInventory(after)) === JSON.stringify(legacyInventory(receipt.inventory));
     if (!legacyDataPreserved) throw new Error("LEGACY_DATA_PRESERVATION_CHECK_FAILED");

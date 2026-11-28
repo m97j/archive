@@ -10,21 +10,69 @@ import { deploymentConnection } from "./deployment-connection.mjs";
 
 export const quote = (name) => `"${name.replaceAll('"', '""')}"`;
 
+// The caller holds a read-only snapshot. Set output formats on that same connection.
 export async function databaseInventory(client) {
+  await client.query(`SELECT
+    pg_catalog.set_config('TimeZone', 'UTC', true),
+    pg_catalog.set_config('DateStyle', 'ISO, YMD', true),
+    pg_catalog.set_config('IntervalStyle', 'postgres', true),
+    pg_catalog.set_config('extra_float_digits', '3', true),
+    pg_catalog.set_config('bytea_output', 'hex', true)`);
   const tables = (
     await client.query(`SELECT n.nspname AS schema, c.relname AS name,
     c.relrowsecurity AS rls FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname IN ('public','drizzle') AND c.relkind='r' ORDER BY n.nspname,c.relname`)
+    WHERE n.nspname IN ('public','drizzle') AND c.relkind='r'
+    ORDER BY n.nspname::text COLLATE "C", c.relname::text COLLATE "C"`)
   ).rows;
   const result = [];
   for (const table of tables) {
     const rows = (
       await client.query(`SELECT to_jsonb(t)::text AS value
-      FROM ${quote(table.schema)}.${quote(table.name)} t ORDER BY to_jsonb(t)::text`)
+      FROM ${quote(table.schema)}.${quote(table.name)} t ORDER BY to_jsonb(t)::text COLLATE "C"`)
     ).rows;
     result.push({ ...table, rows: rows.length, sha256: sha256(JSON.stringify(rows)) });
   }
   return result;
+}
+
+export async function snapshotInventory(pool) {
+  const client = await pool.connect();
+  let released = false;
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    try {
+      return await databaseInventory(client);
+    } finally {
+      try {
+        await client.query("ROLLBACK");
+      } catch (error) {
+        client.release(true);
+        released = true;
+        throw error;
+      }
+    }
+  } finally {
+    if (!released) client.release();
+  }
+}
+
+export function inventoryMismatch(before, after) {
+  const tableKey = ({ schema, name }) => JSON.stringify([schema, name]);
+  const expected = new Map(before.map((table) => [tableKey(table), table]));
+  const actual = new Map(after.map((table) => [tableKey(table), table]));
+  const counts = { missing: 0, unexpected: 0, rowCount: 0, rowContent: 0, rls: 0 };
+  for (const [key, table] of expected) {
+    const restored = actual.get(key);
+    if (!restored) {
+      counts.missing++;
+      continue;
+    }
+    if (table.rows !== restored.rows) counts.rowCount++;
+    if (table.sha256 !== restored.sha256) counts.rowContent++;
+    if (table.rls !== restored.rls) counts.rls++;
+  }
+  for (const key of actual.keys()) if (!expected.has(key)) counts.unexpected++;
+  return counts;
 }
 
 function run(tool, args, env) {
@@ -131,8 +179,17 @@ async function main() {
       ["--exit-on-error", "--no-owner", "--no-privileges", "--dbname=archive_restore", rawPath],
       local,
     );
-    if (JSON.stringify(inventory) !== JSON.stringify(await databaseInventory(restored)))
+    const restoredInventory = await snapshotInventory(restored);
+    if (JSON.stringify(inventory) !== JSON.stringify(restoredInventory)) {
+      console.error(
+        JSON.stringify({
+          error: "RESTORED_ROWS_OR_RLS_MISMATCH",
+          mismatch: inventoryMismatch(inventory, restoredInventory),
+          rowsLogged: false,
+        }),
+      );
       throw new Error("RESTORED_ROWS_OR_RLS_MISMATCH");
+    }
     const raw = readFileSync(rawPath);
     const encrypted = encryptBackup(raw, key);
     if (sha256(decryptBackup(encrypted, key)) !== sha256(raw))
